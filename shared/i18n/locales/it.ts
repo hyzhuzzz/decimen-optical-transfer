@@ -15,7 +15,6 @@ export const messages: Messages = {
     modeBadgeSend: "Invia",
     modeBadgeReceive: "Ricevi",
     footerLinksAriaLabel: "Link del progetto",
-    footerSupport: "♥ sostieni",
   },
 
   home: {
@@ -41,9 +40,6 @@ export const messages: Messages = {
       "Punta la fotocamera verso lo schermo del mittente per ricevere il file.",
     cardReceiveAction: "Ricevi",
     shareSite: "Condividi Decimen",
-    supportTitle: "Gratuito, open source, senza pubblicità",
-    supportBodyHtml:
-      'Se Decimen ti ha semplificato la giornata, puoi <a href="https://buymeacoffee.com/bashalarmist" target="_blank" rel="noopener noreferrer">offrirmi un caffè</a>.',
     shareDialogTitle: "Condividi questa app",
     shareDialogHint:
       "Scansiona questo codice con la fotocamera di un altro dispositivo, oppure inviagli il link.",
@@ -230,7 +226,6 @@ export const messages: Messages = {
     clearCacheFailed: "Svuotamento non riuscito — riprova",
     receivedPreviewAlt: (name) => `Anteprima del file ricevuto: ${name}`,
     receivedFileAriaLabel: (name) => `File ricevuto: ${name}`,
-    supportAfter: "♥ Ti è piaciuto? Offrimi un caffè",
   },
 
   common: {

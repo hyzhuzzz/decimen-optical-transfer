@@ -49,7 +49,6 @@ import { statusLine } from "../shared/status-line";
 import { requestScreenWakeLock } from "../shared/wake-lock";
 import { applyAdvancedConstraint, probeCameraCapabilities } from "../shared/platform";
 import { closeOnBackdropClick } from "../shared/dialog";
-import { supportLink } from "./support";
 import { transferCopy } from "../shared/transfer-copy";
 import { acquireWindow } from "./window-capture";
 import { SegmentStore } from "./segment-store";
@@ -1300,8 +1299,6 @@ async function finish(container: Uint8Array, hashOk: boolean, seconds: number) {
     }
     result.append(actions, endActions);
     await offerCacheClear(endActions);
-    const support = supportLink();
-    if (support) result.append(support);
   } catch (error) {
     // Everything is already torn down by this point, so the only way back to a
     // live receiver is a reload. Offer it: a failed checksum used to leave the
