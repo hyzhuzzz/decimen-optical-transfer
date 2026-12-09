@@ -9,7 +9,8 @@ remain available under those terms.
 
 Modified by the hyzhuzzz fork on 2026-12-09. This revision adds Windows window
 capture, resumable fountain-coded segments up to 2 GiB, and a shorter first
-pass for segmented transfers up to 300 MiB.
+pass for segmented transfers up to 300 MiB. The Windows companion also adds
+an optional labeled privacy cover, with compact windows on both pages.
 Corresponding source: https://github.com/hyzhuzzz/decimen-optical-transfer
 
 The fork incorporates @noble/hashes by Paul Miller under the MIT License.

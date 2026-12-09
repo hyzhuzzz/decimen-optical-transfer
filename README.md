@@ -17,6 +17,12 @@
 
 每片使用现有喷泉码。接收端会将校验通过的分片保存到当前浏览器，重开同一接收页后可补收缺片。整文件通过 SHA‑256 校验后即可保存。大文件传输请在两端使用本版本。
 
+### 遮挡窗与紧凑窗口
+
+- 用 Windows 完整包的启动器打开接收页，在「接收设置」启用「Windows 遮挡窗」。选好浏览器共享窗口后，点击「显示遮挡窗」，在 Windows 对话框选同一个窗口。遮挡会贴合该窗口，收起后可以再次显示。停止扫描、结束传输或关闭接收页会清除遮挡。
+- 发送页和接收页都可以点「在小窗口打开」。接收小窗默认收起画面，仍会显示进度和停止按钮。发送小窗保留原来的二维码和发送设置。
+- 遮挡窗跟随目标尺寸。目标窗口最小化时遮挡会收起。打开其他应用时，遮挡窗留在目标窗口附近。
+
 ### 从源码构建
 
 用 Node.js 24 或更新版本运行：
@@ -29,6 +35,7 @@ npm run build:all
 
 - 将 `dist-standalone/decimen-sender.html` 复制到 Windows 或 Ubuntu。发送页可直接离线打开，无需在发送机安装 Node.js。
 - 在 Windows 上用 `npm run preview -- --host 127.0.0.1` 启动接收页。按终端显示的本机地址访问 `/receive/`。若浏览器提示开发服务器的自签名证书，Windows ZIP 还提供了可通过回环 HTTP 打开的启动器。
+- 如需从源码启动 Windows 遮挡窗，构建网页后运行 `pwsh -File windows/build-cover.ps1`，再运行 `node windows/serve.mjs --open`。
 - `dist/` 可部署到支持 HTTPS 的静态站点。构建时可设置 `VITE_SITE_URL` 为实际站点地址。
 
 Send a file between two devices using nothing but a **screen and a camera**.

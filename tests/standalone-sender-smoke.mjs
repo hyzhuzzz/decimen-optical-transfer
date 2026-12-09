@@ -11,7 +11,8 @@ const browser = await chromium.launch({ executablePath, headless: true });
 const dir = await mkdtemp(join(tmpdir(), "decimen-offline-send-"));
 const largeFile = join(dir, "segmented.txt");
 try {
-  const page = await browser.newPage({ locale: "en-US" });
+  const context = await browser.newContext({ locale: "en-US" });
+  const page = await context.newPage();
   const errors = [];
   let requests = 0;
   page.on("pageerror", (error) => errors.push(error.message));
@@ -26,11 +27,19 @@ try {
   await stage.waitFor({ state: "visible" });
   await page.waitForFunction(() => document.querySelector("#qr").width > 16);
 
+  const compact = await context.newPage();
+  compact.on("pageerror", (error) => errors.push(error.message));
+  await compact.route(/^https?:/, (route) => { requests++; return route.abort(); });
+  await compact.goto(`${sender}#compact`, { waitUntil: "networkidle" });
+  assert.equal(await compact.locator("body").evaluate((body) => body.classList.contains("compact-mode")), true);
+  const logo = await compact.locator(".brand-logo").boundingBox();
+  assert.ok(logo && logo.width <= 40, "The original logo stays inside the compact header");
   const file = await open(largeFile, "w");
   await file.truncate(65 * 1024 ** 2);
   await file.close();
-  await input.setInputFiles(largeFile);
-  await page.waitForFunction(() => document.querySelector("#specs").textContent.includes("Sending segment"));
+  await compact.locator("#cfg-file").setInputFiles(largeFile);
+  await compact.waitForFunction(() => document.querySelector("#specs").textContent.includes("Sending segment"));
+  await compact.waitForFunction(() => document.querySelector("#qr").width > 16);
   assert.deepEqual(errors, []);
   assert.equal(requests, 0);
   console.log("Offline sender generated QR frames for single-stream and segmented files.");

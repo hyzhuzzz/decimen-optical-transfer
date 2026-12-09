@@ -1145,6 +1145,75 @@ details.settings details.subsection .hint {
   width: 100%;
 }
 
+body.compact-mode .site-header {
+  min-height: 42px;
+  padding: 8px 12px;
+}
+
+body.compact-mode .send-shell,
+body.compact-mode .receiver-shell {
+  width: min(100% - 24px, 520px);
+  padding: 8px 0 16px;
+}
+
+body.compact-mode.qr-full .send-shell {
+  width: 100%;
+  padding: 0;
+}
+
+body.compact-mode .send-shell,
+body.compact-mode .receiver-primary {
+  gap: 8px;
+}
+
+body.compact-mode .tool-intro,
+body.compact-mode .receiver-heading {
+  margin-bottom: 0;
+}
+
+body.compact-mode .tool-intro h1,
+body.compact-mode .receiver-heading h1 {
+  font-size: 24px;
+}
+
+body.compact-mode .tool-intro p,
+body.compact-mode .receiver-heading .eyebrow {
+  display: none;
+}
+
+body.compact-mode .receiver-heading .status-line {
+  margin-top: 5px;
+}
+
+.preview-collapsed .preview {
+  aspect-ratio: auto !important;
+  background: transparent;
+  border: 0;
+  max-height: none;
+  min-height: 1px;
+}
+
+.preview-collapsed video,
+.preview-collapsed .preview .detect-overlay {
+  position: absolute;
+  left: 0;
+  top: 0;
+  width: 1px;
+  height: 1px;
+  opacity: 0;
+  pointer-events: none;
+}
+
+.preview-collapsed .transfer-hud {
+  position: static;
+  background: none;
+  padding: 0;
+}
+
+.preview-collapsed .transfer-hud .progress-status {
+  text-shadow: none;
+}
+
 .transfer-hud .progress-status {
   margin-bottom: 7px;
   color: var(--text-dim);

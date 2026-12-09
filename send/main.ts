@@ -52,6 +52,7 @@ import {
   type Segment,
 } from "../shared/segments";
 import { transferCopy } from "../shared/transfer-copy";
+import { compactWindow } from "../shared/compact-window";
 import { MAX_SNIPPET_BYTES, packSnippet } from "../shared/snippet";
 import {
   MAX_FILE_BYTES,
@@ -67,6 +68,7 @@ import { requestScreenWakeLock } from "../shared/wake-lock";
 import { wireShareDialog } from "../shared/share-dialog";
 
 await initI18n();
+compactWindow("send");
 
 const LOOKAHEAD = 3;
 

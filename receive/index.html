@@ -31,7 +31,11 @@
           <button id="start" type="button" data-i18n="receive.startCamera">Start camera</button>
           <button id="start-window" type="button" class="secondary-button" hidden>Scan window</button>
           <button id="stop-window" type="button" class="secondary-button" hidden>Stop scanning</button>
+          <button id="privacy-cover" type="button" class="secondary-button" hidden>Show privacy cover</button>
+          <button id="toggle-preview" type="button" class="text-button" aria-controls="preview" hidden>Show preview</button>
+          <button id="open-compact" type="button" class="text-button">Open compact window</button>
         </div>
+        <p id="privacy-cover-status" class="hint" role="status" hidden></p>
         <button id="clear-segments" type="button" class="text-button" hidden>Clear saved file segments</button>
         <!-- The zone exists so the toast can hang just above the camera box:
              .preview clips its children (overflow: hidden), this doesn't. -->
@@ -112,6 +116,10 @@
           <label class="check">
             <input type="checkbox" id="cfg-autoshow" checked />
             <span data-i18n="receive.autoShowLabel">Show received files automatically</span>
+          </label>
+          <label class="check" id="privacy-cover-setting" hidden>
+            <input type="checkbox" id="cfg-privacy-cover" />
+            <span id="privacy-cover-label">Enable Windows privacy cover</span>
           </label>
           <p class="hint settings-actual" id="camera-actual" data-i18n="receive.settingsApplied">Applied when the camera starts.</p>
         </details>

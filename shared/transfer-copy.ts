@@ -12,6 +12,16 @@ const chinese = {
   sending: (part: string, total: string) => `发送分片 ${part}/${total}`,
   receiving: (percent: string, parts: string, total: string) => `${percent}% · 已保存 ${parts}/${total} 片`,
   verifying: "正在校验整文件的 SHA-256",
+  compactWindow: "在小窗口打开",
+  showPreview: "展开画面",
+  hidePreview: "收起画面",
+  enableCover: "启用 Windows 遮挡窗",
+  showCover: "显示遮挡窗",
+  hideCover: "收起遮挡窗",
+  coverChoosing: "请在 Windows 对话框中选同一个窗口",
+  coverPaused: "目标窗口暂时不可见",
+  coverBusy: "另一个接收页正在使用遮挡窗",
+  coverUnavailable: "无法打开遮挡窗",
 };
 
 const english: typeof chinese = {
@@ -28,6 +38,16 @@ const english: typeof chinese = {
   sending: (part, total) => `Sending segment ${part}/${total}`,
   receiving: (percent, parts, total) => `${percent}% · ${parts}/${total} segments saved`,
   verifying: "Verifying the SHA-256 of the entire file",
+  compactWindow: "Open compact window",
+  showPreview: "Show preview",
+  hidePreview: "Hide preview",
+  enableCover: "Enable Windows privacy cover",
+  showCover: "Show privacy cover",
+  hideCover: "Hide privacy cover",
+  coverChoosing: "Select the same window in the Windows dialog",
+  coverPaused: "Target window is temporarily unavailable",
+  coverBusy: "Another receiver is using the privacy cover",
+  coverUnavailable: "Could not open the privacy cover",
 };
 
 export function transferCopy(): typeof chinese {

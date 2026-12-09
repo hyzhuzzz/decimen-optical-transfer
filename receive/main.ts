@@ -54,8 +54,17 @@ import { transferCopy } from "../shared/transfer-copy";
 import { acquireWindow } from "./window-capture";
 import { SegmentStore } from "./segment-store";
 import { SegmentedReceiver } from "./segmented";
+import { compactWindow } from "../shared/compact-window";
 
 await initI18n();
+const compact = compactWindow("receive");
+let setCoverScanning: ((active: boolean) => void) | undefined;
+if (location.origin === "http://127.0.0.1:4818") {
+  void import("./privacy-controls").then(({ wirePrivacyCover }) => {
+    setCoverScanning = wirePrivacyCover();
+    setCoverScanning(captureSource === "window");
+  }).catch(() => undefined);
+}
 
 const startBtn = document.getElementById("start") as HTMLButtonElement;
 const windowBtn = document.getElementById("start-window") as HTMLButtonElement;
@@ -64,12 +73,20 @@ const clearSegmentsBtn = document.getElementById("clear-segments") as HTMLButton
 const canScanWindow = typeof navigator.mediaDevices?.getDisplayMedia === "function";
 const segmentStore = typeof indexedDB !== "undefined" ? new SegmentStore() : undefined;
 const copy = transferCopy();
+const previewToggle = document.querySelector<HTMLButtonElement>("#toggle-preview")!;
+const compactButton = document.querySelector<HTMLButtonElement>("#open-compact")!;
 windowBtn.textContent = copy.scanWindow;
 stopWindowBtn.textContent = copy.stopWindow;
 clearSegmentsBtn.textContent = copy.clearSaved;
 windowBtn.hidden = !canScanWindow;
 const video = document.getElementById("video") as HTMLVideoElement;
 const preview = document.getElementById("preview")!;
+function setPreviewCollapsed(collapsed: boolean) {
+  preview.classList.toggle("preview-collapsed", collapsed);
+  previewToggle.textContent = collapsed ? copy.showPreview : copy.hidePreview;
+  previewToggle.setAttribute("aria-expanded", String(!collapsed));
+}
+previewToggle.onclick = () => setPreviewCollapsed(!preview.classList.contains("preview-collapsed"));
 const cameraBox = document.querySelector<HTMLDivElement>(".preview")!;
 const overlay = document.getElementById("detect-overlay") as HTMLCanvasElement;
 const stats = document.getElementById("stats")!;
@@ -493,6 +510,7 @@ function showCaptureOptions() {
   windowBtn.disabled = false;
   windowBtn.hidden = !canScanWindow;
   stopWindowBtn.hidden = true;
+  compactButton.disabled = false;
   void refreshClearSegments();
   preview.style.display = "none";
   metricsEl.style.display = "none";
@@ -614,6 +632,8 @@ async function start(source: "camera" | "window") {
   }
 
   captureSource = source;
+  setCoverScanning?.(isWindow);
+  compactButton.disabled = true;
   startBtn.style.display = "none";
   windowBtn.hidden = true;
   stopWindowBtn.hidden = !isWindow;
@@ -623,6 +643,8 @@ async function start(source: "camera" | "window") {
   cameraActual.hidden = isWindow;
   // "": back to the stylesheet's flex — the zone centers the camera box.
   preview.style.display = "";
+  setPreviewCollapsed(compact);
+  previewToggle.hidden = !compact;
   metricsEl.style.display = "grid";
   if (diagnosticsEl) diagnosticsEl.style.display = "block";
   const currentStream = stream;
@@ -668,6 +690,8 @@ function stopCapture() {
   const previousStream = stream;
   stream = null;
   captureSource = null;
+  setCoverScanning?.(false);
+  previewToggle.hidden = true;
   previousStream?.getTracks().forEach((track) => track.stop());
   video.srcObject = null;
   clearInterval(statsTimer);

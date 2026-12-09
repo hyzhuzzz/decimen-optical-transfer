@@ -35,7 +35,7 @@ jobs:
       # order-of-magnitude tripwire, not a byte budget: the leak it exists to
       # catch adds hundreds of KB. Re-margined 20000 → 24000 in 0.5.0, when
       # wire-v3 verdicts and auto-show legitimately grew the chunk past 20 KB.
-      # Window capture and resumable segments raise the budget to 27 KB.
+      # Window capture, resumable segments and the compact controls raise the budget to 28 KB.
       - name: Served receive chunk stays small
         run: |
           shopt -s nullglob
@@ -49,7 +49,7 @@ jobs:
           fi
           bytes=$(stat -c%s "${chunks[0]}")
           echo "receive chunk: ${chunks[0]} — $bytes bytes"
-          test "$bytes" -lt 27000
+          test "$bytes" -lt 28000
 
       # rootPwaHead() in build/root-pwa-head.ts already asserts this at build
       # time, but only against the HTML it rewrote. This checks the files on disk
