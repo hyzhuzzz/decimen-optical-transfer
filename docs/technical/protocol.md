@@ -33,6 +33,21 @@ The rules, the reasoning, and the release compatibility table live in **[version
 
 Inside the fountain payload, a container preserves filename, media type, optional gzip (applied only when it shrinks the payload), and the SHA-256 of the original bytes. The receiver distinguishes files from text snippets by the container's media type, and verifies SHA-256 before offering anything.
 
+## Segmented files
+
+Transfers above 64 MiB use version 4, which appends 37 bytes to the version 3
+frame header. Bytes 22–53 hold the original file's SHA-256, bytes 54–57 hold its
+original size as a little-endian u32, and byte 58 holds the zero-based segment
+index. The maximum file size is 2 GiB (2,147,483,648 bytes), which fills all 256
+segment indices. Segments are 8 MiB except for the last one. Each carries its
+own existing file container and fountain stream.
+The sender displays full fountain cycles for each segment before advancing and
+uses fresh repair frames on later passes.
+
+The receiver commits each verified slice to IndexedDB under its file digest and
+index. The download is assembled in index order and exposed after the original
+SHA-256 passes. Version 3 remains available for single-stream transfers.
+
 ## QR layer
 
 Error correction stays at L: in-frame ECC and the fountain solve different problems (corruption vs erasure), and at these frame sizes "decode whole or discard" plus fountain redundancy is the better trade. The mask pattern is pinned (any declared mask is valid to a decoder), skipping the spec's 8-way mask evaluation for ~4× faster generation.

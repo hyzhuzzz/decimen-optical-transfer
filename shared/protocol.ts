@@ -57,8 +57,13 @@
 // all moved.
 
 
+import { bytesToHex } from "@noble/hashes/utils.js";
 import { OpticalError } from "./optical-error";
+import { segmentLength, type Segment } from "./segments";
 export const HEADER_LEN = 22;
+// v4 appends the file SHA-256 (32 bytes), original size (u32) and index (u8).
+export const SEGMENT_HEADER_LEN = HEADER_LEN + 37;
+export const SEGMENT_WIRE_VERSION = 4;
 
 const MAGIC0 = 0xd1;
 /**
@@ -306,7 +311,7 @@ export async function packFile(
   };
 }
 
-export async function unpackFile(container: Uint8Array): Promise<OpticalFile> {
+export async function unpackFile(container: Uint8Array, maxFileBytes = MAX_FILE_BYTES): Promise<OpticalFile> {
   if (container.length < FILE_HEADER_LEN) throw new OpticalError("containerTruncated");
   for (let i = 0; i < FILE_MAGIC.length; i++) {
     if (container[i] !== FILE_MAGIC[i]) throw new OpticalError("containerBadMagic");
@@ -323,9 +328,9 @@ export async function unpackFile(container: Uint8Array): Promise<OpticalFile> {
   const dataOffset = FILE_HEADER_LEN + nameLength + typeLength;
   if (
     fileLength === 0 ||
-    fileLength > MAX_FILE_BYTES ||
+    fileLength > maxFileBytes ||
     transmittedLength === 0 ||
-    transmittedLength > MAX_FILE_BYTES ||
+    transmittedLength > maxFileBytes ||
     dataOffset + transmittedLength !== container.length
   ) {
     throw new OpticalError("containerLengthMismatch");
@@ -381,6 +386,7 @@ export interface FrameHeader {
    * considered. Nothing this build sends sets any bit — they are all 0.
    */
   flags: number;
+  segment?: Segment;
 }
 
 /**
@@ -401,11 +407,12 @@ export type FrameVerdict =
   | { kind: "malformed" };
 
 export function packFrame(h: FrameHeader, block: Uint8Array): Uint8Array {
-  const out = new Uint8Array(HEADER_LEN + block.length);
+  const headerLength = h.segment ? SEGMENT_HEADER_LEN : HEADER_LEN;
+  const out = new Uint8Array(headerLength + block.length);
   const dv = new DataView(out.buffer);
   dv.setUint8(0, MAGIC0);
   dv.setUint8(1, MAGIC1);
-  dv.setUint8(2, WIRE_VERSION);
+  dv.setUint8(2, h.segment ? SEGMENT_WIRE_VERSION : WIRE_VERSION);
   dv.setUint8(3, h.flags);
   dv.setUint16(4, h.sessionId, true);
   dv.setUint32(6, h.seq, true);
@@ -413,7 +420,12 @@ export function packFrame(h: FrameHeader, block: Uint8Array): Uint8Array {
   dv.setUint16(12, h.blockLen, true);
   dv.setUint32(14, h.totalLen, true);
   dv.setUint32(18, h.payloadFnv, true);
-  out.set(block, HEADER_LEN);
+  if (h.segment) {
+    out.set(h.segment.digest, HEADER_LEN);
+    dv.setUint32(54, h.segment.fileSize, true);
+    dv.setUint8(58, h.segment.index);
+  }
+  out.set(block, headerLength);
   return out;
 }
 
@@ -440,8 +452,8 @@ export function classifyFrame(bytes: Uint8Array): FrameVerdict {
   // code in the background. That confidence is the entire reason magic1 exists.
   const version = bytes[2]!;
   if (version === 0) return { kind: "malformed" }; // ours, but no such version
-  if (version !== WIRE_VERSION) {
-    return version > WIRE_VERSION
+  if (version !== WIRE_VERSION && version !== SEGMENT_WIRE_VERSION) {
+    return version > SEGMENT_WIRE_VERSION
       ? { kind: "newer-sender", version }
       : { kind: "older-sender", version };
   }
@@ -453,13 +465,27 @@ export function classifyFrame(bytes: Uint8Array): FrameVerdict {
   const unknownCritical = bytes[3]! & CRITICAL_FLAGS & ~SUPPORTED_FLAGS;
   if (unknownCritical !== 0) return { kind: "unsupported-flags", flags: unknownCritical };
 
-  if (bytes.length <= HEADER_LEN) return { kind: "malformed" };
+  const segmented = version === SEGMENT_WIRE_VERSION;
+  const headerLength = segmented ? SEGMENT_HEADER_LEN : HEADER_LEN;
+  if (bytes.length <= headerLength) return { kind: "malformed" };
   const dv = new DataView(bytes.buffer, bytes.byteOffset, bytes.byteLength);
   const k = dv.getUint16(10, true);
   const blockLen = dv.getUint16(12, true);
   const totalLen = dv.getUint32(14, true);
   if (k === 0 || blockLen === 0 || totalLen === 0) return { kind: "malformed" };
-  if (bytes.length !== HEADER_LEN + blockLen) return { kind: "malformed" };
+  if (bytes.length !== headerLength + blockLen) return { kind: "malformed" };
+  if (segmented) {
+    const size = dv.getUint32(54, true);
+    const index = dv.getUint8(58);
+    try {
+      const maxContainerLen = segmentLength(size, index) + FILE_HEADER_LEN + 2 * 0xffff;
+      if (totalLen <= FILE_HEADER_LEN || totalLen > maxContainerLen || Math.ceil(totalLen / blockLen) !== k) {
+        return { kind: "malformed" };
+      }
+    } catch {
+      return { kind: "malformed" };
+    }
+  }
   return { kind: "ok" };
 }
 
@@ -500,7 +526,14 @@ export function parseFrame(
     payloadFnv: dv.getUint32(18, true),
     flags: dv.getUint8(3),
   };
-  return { header, block: bytes.subarray(HEADER_LEN) };
+  if (bytes[2] === SEGMENT_WIRE_VERSION) {
+    header.segment = {
+      digest: bytes.subarray(HEADER_LEN, 54),
+      fileSize: dv.getUint32(54, true),
+      index: dv.getUint8(58),
+    };
+  }
+  return { header, block: bytes.subarray(header.segment ? SEGMENT_HEADER_LEN : HEADER_LEN) };
 }
 
 /**
@@ -522,7 +555,10 @@ export function streamIdentity(h: FrameHeader): string {
   // is strictly worse than rejecting the frame, and would mean the ignorable
   // half of the flags byte was never ignorable at all.
   const critical = h.flags & CRITICAL_FLAGS;
-  return `${h.sessionId}:${h.k}:${h.blockLen}:${h.totalLen}:${h.payloadFnv}:${critical}`;
+  const transfer = h.segment
+    ? `${bytesToHex(h.segment.digest)}:${h.segment.fileSize}:${h.segment.index}:`
+    : "";
+  return `${transfer}${h.sessionId}:${h.k}:${h.blockLen}:${h.totalLen}:${h.payloadFnv}:${critical}`;
 }
 
 export function fnv1a(bytes: Uint8Array): number {

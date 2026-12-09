@@ -27,7 +27,12 @@
           </div>
           <div class="hint status-line" id="stats" data-i18n="receive.statusReady">Ready to scan a file or text stream</div>
         </div>
-        <button id="start" data-i18n="receive.startCamera">Start camera</button>
+        <div class="note-actions pair">
+          <button id="start" type="button" data-i18n="receive.startCamera">Start camera</button>
+          <button id="start-window" type="button" class="secondary-button" hidden>Scan window</button>
+          <button id="stop-window" type="button" class="secondary-button" hidden>Stop scanning</button>
+        </div>
+        <button id="clear-segments" type="button" class="text-button" hidden>Clear saved file segments</button>
         <!-- The zone exists so the toast can hang just above the camera box:
              .preview clips its children (overflow: hidden), this doesn't. -->
         <div class="preview-zone" id="preview" style="display: none">
@@ -115,11 +120,11 @@
     <footer class="site-footer">
       <span class="footer-id">
         <span>Decimen Optical Transfer</span>
-        <span>v%APP_VERSION% · build %BUILD_ID% · © 2026 Evan Crawley (Bash Alarmist) · <a href="https://github.com/bashalarmistalt/decimen-optical-transfer/blob/main/LICENSE">AGPL-3.0-or-later</a> · <a class="support-link" href="https://buymeacoffee.com/bashalarmist" target="_blank" rel="noopener noreferrer" data-i18n="chrome.footerSupport">♥ support</a></span>
+        <span>v%APP_VERSION% · build %BUILD_ID% · © 2026 Evan Crawley (Bash Alarmist) · <a href="%SOURCE_REPO_URL%/blob/main/LICENSE">AGPL-3.0-or-later</a> · <a class="support-link" href="https://buymeacoffee.com/bashalarmist" target="_blank" rel="noopener noreferrer" data-i18n="chrome.footerSupport">♥ support</a></span>
       </span>
       <nav class="footer-links" aria-label="Project links" data-i18n-attr="aria-label:chrome.footerLinksAriaLabel">
-        <a href="https://github.com/bashalarmistalt/decimen-optical-transfer">GitHub</a>
-        <a href="https://github.com/bashalarmistalt/decimen-optical-transfer/releases">Releases</a>
+        <a href="%SOURCE_REPO_URL%">GitHub</a>
+        <a href="%SOURCE_REPO_URL%/releases">Releases</a>
       </nav>
     </footer>
     <script type="module" src="./main.ts"></script>

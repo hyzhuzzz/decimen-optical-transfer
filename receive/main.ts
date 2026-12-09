@@ -50,10 +50,24 @@ import { requestScreenWakeLock } from "../shared/wake-lock";
 import { applyAdvancedConstraint, probeCameraCapabilities } from "../shared/platform";
 import { closeOnBackdropClick } from "../shared/dialog";
 import { supportLink } from "./support";
+import { transferCopy } from "../shared/transfer-copy";
+import { acquireWindow } from "./window-capture";
+import { SegmentStore } from "./segment-store";
+import { SegmentedReceiver } from "./segmented";
 
 await initI18n();
 
 const startBtn = document.getElementById("start") as HTMLButtonElement;
+const windowBtn = document.getElementById("start-window") as HTMLButtonElement;
+const stopWindowBtn = document.getElementById("stop-window") as HTMLButtonElement;
+const clearSegmentsBtn = document.getElementById("clear-segments") as HTMLButtonElement;
+const canScanWindow = typeof navigator.mediaDevices?.getDisplayMedia === "function";
+const segmentStore = typeof indexedDB !== "undefined" ? new SegmentStore() : undefined;
+const copy = transferCopy();
+windowBtn.textContent = copy.scanWindow;
+stopWindowBtn.textContent = copy.stopWindow;
+clearSegmentsBtn.textContent = copy.clearSaved;
+windowBtn.hidden = !canScanWindow;
 const video = document.getElementById("video") as HTMLVideoElement;
 const preview = document.getElementById("preview")!;
 const cameraBox = document.querySelector<HTMLDivElement>(".preview")!;
@@ -130,6 +144,8 @@ let startTs = 0;
 let captureGen = 0;
 let done = false;
 let settingsWired = false;
+let captureSource: "camera" | "window" | null = null;
+let segmentedReceiver: SegmentedReceiver | undefined;
 let statsTimer: ReturnType<typeof setInterval> | undefined;
 
 const noSignal = new NoSignalHintTimer(NO_SIGNAL_FIRST_MS, NO_SIGNAL_DISMISSED_MS);
@@ -374,7 +390,27 @@ function drawOverlay(now: number) {
   overlayCtx.globalAlpha = 1;
   overlayCtx.shadowBlur = 0;
 }
-startBtn.onclick = () => void start();
+startBtn.onclick = () => void start("camera");
+windowBtn.onclick = () => void start("window");
+stopWindowBtn.onclick = () => stopWindow();
+clearSegmentsBtn.onclick = async () => {
+  clearSegmentsBtn.disabled = true;
+  try {
+    await segmentStore?.clear();
+    clearSegmentsBtn.hidden = true;
+    segmentedReceiver = undefined;
+    if (!done) {
+      progressEl.style.display = "none";
+      progressStatus.style.display = "none";
+    }
+    setStatus(copy.savedCleared);
+  } catch (error) {
+    showError(`${copy.segmentError} · ${localizeError(error)}`);
+  } finally {
+    clearSegmentsBtn.disabled = false;
+  }
+};
+void refreshClearSegments();
 
 // The header nav markup is shared verbatim between both tool pages; each page
 // marks its own link. Optional because the standalone build swaps the nav for
@@ -446,13 +482,26 @@ function restartButton(label: string): HTMLButtonElement {
  *  a reload. Tapping "Block" by accident on the permission prompt is easy, and
  *  a dead page with no button is a bad answer to it. */
 function offerRetry(message: string) {
+  showCaptureOptions();
+  showError(message);
+}
+
+function showCaptureOptions() {
   startBtn.disabled = false;
   startBtn.style.display = "";
   startBtn.textContent = msg.receive.startCamera;
+  windowBtn.disabled = false;
+  windowBtn.hidden = !canScanWindow;
+  stopWindowBtn.hidden = true;
+  void refreshClearSegments();
   preview.style.display = "none";
   metricsEl.style.display = "none";
   if (diagnosticsEl) diagnosticsEl.style.display = "none";
-  showError(message);
+}
+
+async function refreshClearSegments() {
+  const saved = await segmentStore?.hasSaved().catch(() => false);
+  clearSegmentsBtn.hidden = !saved || (!done && (stream !== null || startBtn.disabled));
 }
 
 /**
@@ -519,8 +568,9 @@ async function populateCameraOptions() {
   cfgCamera.value = cameras.some((d) => d.deviceId === chosen) ? chosen : "";
 }
 
-async function start() {
-  if (!navigator.mediaDevices?.getUserMedia) {
+async function start(source: "camera" | "window") {
+  if (done || stream || startBtn.disabled || clearSegmentsBtn.disabled) return;
+  if (source === "camera" ? !navigator.mediaDevices?.getUserMedia : !canScanWindow) {
     // On insecure origins the API doesn't exist AT ALL — this is the plain-
     // http-over-LAN case. localhost is exempt; other hosts need https.
     showError(msg.receive.errSecureContext);
@@ -529,12 +579,30 @@ async function start() {
   // Nothing on the page changes until the camera is actually running: the
   // error paths below all have to leave a usable Start button behind.
   startBtn.disabled = true;
-  startBtn.textContent = msg.receive.starting;
+  windowBtn.disabled = true;
+  clearSegmentsBtn.hidden = true;
+  const isWindow = source === "window";
+  if (isWindow) setStatus(copy.choosingWindow);
+  else startBtn.textContent = msg.receive.starting;
   try {
-    stream = await acquireCamera(cameraSelection());
+    stream = isWindow
+      ? await acquireWindow(navigator.mediaDevices, Number(cfgCapFps.value))
+      : await acquireCamera(cameraSelection());
   } catch (err) {
     const denied = err instanceof DOMException && err.name === "NotAllowedError";
     const gone = err instanceof DOMException && err.name === "OverconstrainedError";
+    if (isWindow) {
+      if (denied) {
+        showCaptureOptions();
+        setStatus(msg.receive.statusReady);
+      } else {
+        const reason = err instanceof DOMException && err.name === "WindowSelectionRequired"
+          ? copy.windowRequired
+          : `${copy.windowError} · ${localizeError(err)}`;
+        offerRetry(reason);
+      }
+      return;
+    }
     offerRetry(
       denied
         ? msg.receive.errPermissionDenied
@@ -545,23 +613,38 @@ async function start() {
     return;
   }
 
+  captureSource = source;
   startBtn.style.display = "none";
+  windowBtn.hidden = true;
+  stopWindowBtn.hidden = !isWindow;
+  for (const control of [cfgCamera, cfgWidth, cfgCapFps]) {
+    control.closest("label")!.hidden = isWindow;
+  }
+  cameraActual.hidden = isWindow;
   // "": back to the stylesheet's flex — the zone centers the camera box.
   preview.style.display = "";
   metricsEl.style.display = "grid";
   if (diagnosticsEl) diagnosticsEl.style.display = "block";
-  video.srcObject = stream;
+  const currentStream = stream;
+  video.srcObject = currentStream;
+  if (isWindow) {
+    currentStream.getVideoTracks()[0]?.addEventListener("ended", stopWindow, { once: true });
+  }
   await video.play().catch(() => undefined);
+  if (stream !== currentStream) return;
   syncPreviewAspect();
   const settings = stream.getVideoTracks()[0]?.getSettings();
   setStatus(
-    msg.receive.cameraSearching(`${settings?.width}×${settings?.height}@${settings?.frameRate}`),
+    isWindow ? copy.windowSearching :
+      msg.receive.cameraSearching(`${settings?.width}×${settings?.height}@${settings?.frameRate}`),
   );
 
   pool.resize(Number(cfgWorkers.value));
-  reportCameraSettings();
-  void applyCameraExtras();
-  void populateCameraOptions();
+  if (!isWindow) {
+    reportCameraSettings();
+    void applyCameraExtras();
+    void populateCameraOptions();
+  }
   if (!settingsWired) {
     settingsWired = true;
     for (const el of [cfgWidth, cfgCapFps, cfgWorkers]) {
@@ -578,6 +661,28 @@ async function start() {
   scheduleFrame(captureGen);
   statsTimer = setInterval(updateStats, 500);
   await requestScreenWakeLock();
+}
+
+function stopCapture() {
+  captureGen++;
+  const previousStream = stream;
+  stream = null;
+  captureSource = null;
+  previousStream?.getTracks().forEach((track) => track.stop());
+  video.srcObject = null;
+  clearInterval(statsTimer);
+  statsTimer = undefined;
+  pool.resize(0);
+  regions.length = 0;
+  preview.style.display = "none";
+  noSignalToast.hidden = true;
+}
+
+function stopWindow() {
+  if (done || captureSource !== "window") return;
+  stopCapture();
+  showCaptureOptions();
+  setStatus(copy.windowStopped);
 }
 
 /** Report what the camera actually negotiated — iOS in particular will happily
@@ -630,7 +735,7 @@ async function applyCameraExtras() {
  * element, not the stream, so the capture loop survives the swap).
  */
 async function switchCamera() {
-  if (done || !stream) return;
+  if (done || !stream || captureSource !== "camera") return;
   cfgCamera.disabled = true; // one switch at a time
   const previous = stream.getVideoTracks()[0]?.getSettings().deviceId;
   for (const track of stream.getTracks()) track.stop();
@@ -648,8 +753,7 @@ async function switchCamera() {
     } catch {
       // Both attempts failed — the hardware is wedged or was unplugged. Put
       // the Start button back; decode state survives for a resumed session.
-      stream = null;
-      video.srcObject = null;
+      stopCapture();
       cfgCamera.disabled = false;
       offerRetry(msg.receive.errRestartFailed);
       return;
@@ -675,6 +779,7 @@ async function applyReceiveSettings() {
   // finish() has already torn the pool down — don't resurrect it.
   if (done) return;
   pool.resize(Number(cfgWorkers.value));
+  if (captureSource !== "camera") return;
   const track = stream?.getVideoTracks()[0];
   if (!track) return;
   const width = Number(cfgWidth.value);
@@ -920,6 +1025,27 @@ function onDecoded(bytes: Uint8Array, box?: SymbolBox, info?: SymbolInfo) {
     setStatus("");
     verdictShown = null;
   }
+  if (header.segment) {
+    decoder = null;
+    streamKey = "";
+    if (!segmentStore) {
+      showError(copy.segmentError);
+      return;
+    }
+    segmentedReceiver ??= new SegmentedReceiver(segmentStore, {
+      progress: showSegmentProgress,
+      complete: showSegmentedFile,
+      error: (error) => {
+        stopCapture();
+        segmentedReceiver = undefined;
+        showCaptureOptions();
+        showError(`${copy.segmentError} · ${localizeError(error)}`);
+      },
+    });
+    segmentedReceiver.accept(header, block);
+    return;
+  }
+  segmentedReceiver = undefined;
   // streamIdentity() covers every header field that has to hold constant, not
   // just the session id — see the note on it in protocol.ts.
   const identity = streamIdentity(header);
@@ -999,7 +1125,6 @@ function goodputKbs(elapsed: number): number {
 
 async function finish(container: Uint8Array, hashOk: boolean, seconds: number) {
   done = true;
-  captureGen++;
   // npm run diagnostics: one JSON report per completed run, POSTed to the dev
   // server so it lands in the terminal (build/diagnostics-endpoint.ts). Sent
   // before teardown, while the camera settings and pool size are still real.
@@ -1085,18 +1210,7 @@ async function finish(container: Uint8Array, hashOk: boolean, seconds: number) {
   // Tear the whole capture pipeline down: the camera, the stats timer, and the
   // decode pool. Each worker holds its own ~940 KB zxing WASM instance, which
   // is worth reclaiming on a phone the moment the last frame is in.
-  stream?.getTracks().forEach((t) => t.stop());
-  clearInterval(statsTimer);
-  statsTimer = undefined;
-  pool.resize(0);
-  preview.style.display = "none";
-  // The transfer is over and the pipeline is gone: settings for a camera that
-  // no longer exists would just be a dead control panel.
-  settingsEl.style.display = "none";
-  // The metrics stay, frozen at their last tick — but "Live" is no longer
-  // true, so the panel relabels itself as the record of the run it now is.
-  const diagnosticsLabel = diagnosticsEl?.querySelector("summary");
-  if (diagnosticsLabel) diagnosticsLabel.textContent = msg.receive.transferSummary;
+  finishCapture();
   bar.style.width = "100%";
   progressEl.setAttribute("aria-valuenow", "100");
   etaLabel.textContent = msg.receive.etaTotal(formatDurationL(seconds));
@@ -1179,6 +1293,52 @@ async function finish(container: Uint8Array, hashOk: boolean, seconds: number) {
     detail.textContent = msg.receive.transferFailedDetail;
     result.replaceChildren(heading, detail, restartButton(msg.receive.tryAgain));
   }
+}
+
+function finishCapture() {
+  stopCapture();
+  stopWindowBtn.hidden = true;
+  settingsEl.style.display = "none";
+  const label = diagnosticsEl?.querySelector("summary");
+  if (label) label.textContent = msg.receive.transferSummary;
+  void refreshClearSegments();
+}
+
+function showSegmentProgress(saved: number, total: number) {
+  if (done) return;
+  const percent = Math.min(99, Math.floor(saved * 100 / total));
+  progressEl.style.display = "block";
+  progressStatus.style.display = "flex";
+  bar.style.width = `${percent}%`;
+  progressEl.setAttribute("aria-valuenow", String(percent));
+  progressLabel.textContent = copy.receiving(fmtInt(percent), fmtInt(saved), fmtInt(total));
+  etaLabel.textContent = saved === total ? copy.verifying : "";
+}
+
+function showSegmentedFile(file: Blob, name: string) {
+  if (done) return;
+  done = true;
+  finishCapture();
+  bar.style.width = "100%";
+  progressEl.setAttribute("aria-valuenow", "100");
+  progressLabel.textContent = msg.receive.recoveredFile;
+  etaLabel.textContent = msg.receive.shaVerified;
+  setStatus("");
+  const heading = document.createElement("div");
+  heading.className = "done";
+  heading.textContent = msg.receive.transferComplete;
+  const actions = document.createElement("div");
+  actions.className = "note-actions";
+  const download = document.createElement("a");
+  download.className = "download";
+  download.href = URL.createObjectURL(file);
+  download.download = name;
+  download.textContent = msg.receive.saveFile(name);
+  actions.append(download);
+  const endActions = document.createElement("div");
+  endActions.className = "note-actions";
+  endActions.append(restartButton(msg.receive.receiveAnother));
+  result.replaceChildren(heading, actions, endActions);
 }
 
 /** Media types that put themselves on screen, and so are what the auto-show
@@ -1418,7 +1578,7 @@ function updateStats() {
   const perSecond = (a: number[]) => a.length / (STATS_WINDOW_MS / 1000);
   metric("m-cap").textContent = perSecond(captureTimes).toFixed(0);
   metric("m-dec").textContent = perSecond(decodeTimes).toFixed(1);
-  if (noSignal.tick(now)) showNoSignalHint();
+  if (captureSource === "camera" && noSignal.tick(now)) showNoSignalHint();
   if (!decoder) return;
   const elapsed = (now - startTs) / 1000;
   // Diagnostics accounting, gated on a running transfer so camera-pointing

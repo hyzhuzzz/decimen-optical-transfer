@@ -1,22 +1,58 @@
 # Decimen Optical Transfer: fountain-coded QR file transfer
 
+## 窗口扫描与大文件版
+
+本版本于 2026-12-09 基于 [Decimen Optical Transfer 上游项目](https://github.com/bashalarmistalt/decimen-optical-transfer) 修改，沿用 **AGPL-3.0-or-later**。感谢原作者 Evan Crawley（Bash Alarmist）和上游贡献者。[许可证](LICENSE) · [第三方声明](NOTICE)
+
+| 端 | 支持环境 | 用法 |
+|---|---|---|
+| 发送 | Windows、Ubuntu | 用现代 Chrome、Chromium 或 Edge 直接打开离线发送页 `decimen-sender.html`，选取原文件并保持二维码窗口可见 |
+| 接收 | Windows | 在 Edge 或 Chrome 打开接收页，选择「扫描窗口」，再选显示二维码的应用窗口，例如 Ubuntu 远程桌面客户端 |
+
+单文件上限是 **2 GiB（2,147,483,648 字节）**，最多 256 个 8 MiB 分片。
+
+- **64 MiB 及以下**沿用原来的单流，编码和播放节奏照旧。
+- **超过 64 MiB 至 300 MiB**自动分片，首轮缩短每片的播放时间，后续用较长的轮播补收缺片。
+- **超过 300 MiB 至 2 GiB**同样自动分片，首轮也保留完整的重传冗余。实际耗时取决于压缩效果和扫码速率。
+
+每片使用现有喷泉码。接收端会将校验通过的分片保存到当前浏览器，重开同一接收页后可补收缺片。整文件通过 SHA‑256 校验后即可保存。大文件传输请在两端使用本版本。
+
+### 从源码构建
+
+用 Node.js 24 或更新版本运行：
+
+```bash
+npm ci
+npm test
+npm run build:all
+```
+
+- 将 `dist-standalone/decimen-sender.html` 复制到 Windows 或 Ubuntu。发送页可直接离线打开，无需在发送机安装 Node.js。
+- 在 Windows 上用 `npm run preview -- --host 127.0.0.1` 启动接收页。按终端显示的本机地址访问 `/receive/`。若浏览器提示开发服务器的自签名证书，Windows ZIP 还提供了可通过回环 HTTP 打开的启动器。
+- `dist/` 可部署到支持 HTTPS 的静态站点。构建时可设置 `VITE_SITE_URL` 为实际站点地址。
+
 Send a file between two devices using nothing but a **screen and a camera**.
 One page displays the file as an endless stream of animated QR codes; another
 device points its camera at it and reconstructs the file. **No network path
 between the devices, no app, no pairing, no permissions beyond the camera.**
 The payload travels as light.
 
-## Try it
+## Upstream demo
 
 ### **→ [decimen.app](https://decimen.app/)**
 
-Open it on both devices and go — nothing to install. Works offline after the
+The upstream demo follows upstream releases. Use the build from this fork for
+window capture and the 2 GiB file limit.
+
+Open the upstream site on both devices. It works offline after the
 first visit, and installs as an app on both iOS and Android if you want it on
 a home screen.
 
-Files up to 64 MB (or a pasted text snippet), filename and media type
+This fork accepts files up to 2 GiB (or a pasted text snippet), with filename and media type
 preserved, gzip only when it helps, SHA-256 verified before anything is
-offered — and received video plays right in the page. A stream can also be
+offered. Desktop receivers can scan a shared application window directly.
+Transfers above 64 MiB resume from verified segments saved in the receiver's
+browser. For smaller files, received video plays in the page and a stream can be
 [exported as a looping animation](docs/user/sending.md#export-animation)
 (APNG, or a PNG sequence for video editors): any camera pointed at the file
 playing — in a page, a stream, a video lesson — receives it like the live

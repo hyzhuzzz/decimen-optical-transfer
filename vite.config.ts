@@ -5,7 +5,7 @@ import { VitePWA } from "vite-plugin-pwa";
 import { execSync } from "node:child_process";
 import { readFileSync } from "node:fs";
 import { resolve } from "node:path";
-import { MAX_FILE_LABEL } from "./shared/protocol";
+import { MAX_TRANSFER_FILE_LABEL } from "./shared/segments";
 import { MAX_SNIPPET_LABEL } from "./shared/snippet";
 import {
   DEFAULT_FRAME_BYTES,
@@ -29,6 +29,8 @@ import { i18nPages } from "./build/i18n-pages";
 // VITE_SITE_URL when deploying somewhere else; nothing else depends on it, and
 // the build still works under any subpath.
 const SITE_URL = process.env.VITE_SITE_URL ?? "https://decimen.app/";
+const SOURCE_REPO_URL = "https://github.com/hyzhuzzz/decimen-optical-transfer";
+const NOBLE_HASHES_NOTICE = readFileSync(resolve(__dirname, "licenses/noble-hashes.txt"), "utf8").trim();
 
 // HTTPS always: the receiver needs getUserMedia, and on insecure origins
 // that API does not exist at all — a phone reaching this server over the LAN
@@ -103,9 +105,10 @@ const topSustained = (
 // One token set for every mode — the standalone pages carry these tokens too.
 const TOKENS = {
   TOP_SPEED: topSustained ? `Up to ${Math.floor(topSustained.sustainedKBs)} KB/s` : "Hundreds of KB/s",
-  MAX_FILE_LABEL,
+  MAX_FILE_LABEL: MAX_TRANSFER_FILE_LABEL,
   MAX_SNIPPET_LABEL,
   SITE_URL,
+  SOURCE_REPO_URL,
   OG_IMAGE: new URL("og.png", SITE_URL).href,
   TX_FPS_OPTIONS: selectOptions(TX_FPS_OPTIONS, DEFAULT_TX_FPS),
   FRAME_BYTES_OPTIONS: selectOptions(FRAME_BYTES_OPTIONS, DEFAULT_FRAME_BYTES),
@@ -131,7 +134,7 @@ export default defineConfig(({ mode }) => {
         rewriteStandaloneLinks(page),
         standaloneCsp(page),
         viteSingleFile(),
-        licenseBanner(pkg.version),
+        licenseBanner(pkg.version, SOURCE_REPO_URL, NOBLE_HASHES_NOTICE),
         emitAs(outDir, `${page}/index.html`, `decimen-${page === "send" ? "sender" : "receiver"}.html`),
       ],
       // Workers are bundled in their own Rollup pass and do not inherit the
@@ -203,7 +206,7 @@ export default defineConfig(({ mode }) => {
       // After rootPwaHead so the locale copies see the final SW registration
       // and manifest link; emits in writeBundle, before the SW precache glob.
       i18nPages({ siteUrl: SITE_URL, tokens: TOKENS, manifest: MANIFEST_BASE }),
-      licenseBanner(pkg.version),
+      licenseBanner(pkg.version, SOURCE_REPO_URL, NOBLE_HASHES_NOTICE),
       diagnosticsEndpoint(pkg.version),
     ],
     build: {

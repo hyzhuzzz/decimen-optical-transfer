@@ -5,7 +5,7 @@ Three shapes, all built from the same source. Built artifacts for all three are 
 | | what it is | needs a server? | offline |
 |---|---|---|---|
 | **Hosted site** | three pages plus a service worker — live at [decimen.app](https://decimen.app/) | yes, any static host | after the first visit |
-| **`decimen-sender.html`** | one file, ~55 KB | no | always |
+| **`decimen-sender.html`** | self-contained sender page | no | always |
 | **`decimen-receiver.html`** | one file, ~1.3 MB | see the caveat | always |
 
 ## Hosted site: install and offline
@@ -21,9 +21,9 @@ This is the shape to use on a phone: it keeps a real `https://` origin, which is
 
 ## Standalone files
 
-`npm run build:standalone` produces two pages with nothing external in them — no script src, no stylesheet, no fetch. The receiver carries the 940 KB decoder wasm as a `data:` URI, which is why it is 1.3 MB. Mail one to someone, drop it on a USB stick.
+`npm run build:standalone` produces two self-contained pages. Open the sender directly in a modern desktop browser to send files offline. The sender uses the file picker and screen, so it runs without a local server or camera access. On phones and tablets, use the hosted site or install it from a supported browser.
 
-**The receiver's one caveat:** opened from `file://`, the page gets an opaque origin. Desktop Chrome and Firefox will generally prompt for the camera and work; **iOS Safari and Android Chrome will not give a local file a camera.** Since the receiver is usually the phone, serve the file over http(s) from anything — or use the hosted site's offline mode instead. The sender has no such problem; it works from `file://` everywhere.
+Use the hosted or localhost receiver for reliable storage of resumable transfers. On a phone, use an HTTPS receiver page for camera access.
 
 ## Demo mode
 

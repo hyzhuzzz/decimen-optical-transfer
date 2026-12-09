@@ -13,14 +13,14 @@ import type { Plugin } from "vite";
  * but after costs nothing and can never risk quirks mode). Binary assets
  * (wasm, images) are left alone.
  */
-export function licenseBanner(version: string): Plugin {
+export function licenseBanner(version: string, sourceUrl: string, nobleHashesNotice: string): Plugin {
   const text =
     `Decimen Optical Transfer v${version} — https://decimen.app — ` +
     `(c) 2026 Evan Crawley (Bash Alarmist) — SPDX-License-Identifier: AGPL-3.0-or-later — ` +
-    `portions MIT: (c) 2026 Steve Dakh; Emscripten (see NOTICE) — ` +
-    `Source: https://github.com/bashalarmistalt/decimen-optical-transfer`;
+    `portions MIT: (c) 2026 Steve Dakh; Emscripten; @noble/hashes (see NOTICE) — ` +
+    `Modified 2026-12-09 — Source: ${sourceUrl}`;
   const comment = `/*! ${text} */\n`;
-  const htmlComment = `<!-- ${text} -->`;
+  const htmlComment = `<!-- ${text}\n\n${nobleHashesNotice}\n-->`;
   return {
     name: "license-banner",
     enforce: "post",

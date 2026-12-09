@@ -40,11 +40,22 @@ import {
   smallestSufficientFrameSize,
   sourceBlockCount,
 } from "../shared/frame-capacity";
+import { hexToBytes } from "@noble/hashes/utils.js";
 import { LTEncoder } from "../shared/fountain";
+import { segmentFrameRange } from "./segment-carousel";
+import {
+  MAX_TRANSFER_FILE_BYTES,
+  MAX_TRANSFER_FILE_LABEL,
+  SEGMENT_BYTES,
+  hashBlob,
+  segmentCount,
+  type Segment,
+} from "../shared/segments";
+import { transferCopy } from "../shared/transfer-copy";
 import { MAX_SNIPPET_BYTES, packSnippet } from "../shared/snippet";
 import {
   MAX_FILE_BYTES,
-  MAX_FILE_LABEL,
+  SEGMENT_HEADER_LEN,
   fnv1a,
   packFile,
   packFrame,
@@ -100,8 +111,8 @@ const spec = (id: string) => document.getElementById(id)!;
 function showStreamPanels(visible: boolean): void {
   streamSpecs.hidden = !visible;
   footerHint.hidden = !visible;
-  exportPanel.hidden = !visible;
-  if (visible) void updateExportEstimate();
+  exportPanel.hidden = !visible || !!selectedFile && "large" in selectedFile;
+  if (!exportPanel.hidden) void updateExportEstimate();
 }
 
 const openShareDialog = wireShareDialog();
@@ -111,13 +122,12 @@ const cfgEcc = document.getElementById("cfg-ecc") as HTMLSelectElement;
 const cfgGrid = document.getElementById("cfg-grid") as HTMLSelectElement;
 const cfgSize = document.getElementById("cfg-size") as HTMLInputElement;
 
-let selectedFile: {
-  name: string;
-  size: number;
-  payload: Uint8Array;
-  compression: "none" | "gzip";
-  transmittedSize: number;
-} | null = null;
+type LargeFile = { file: File; digest: Uint8Array };
+type Selection = { name: string; size: number } & (
+  { packed: PackedOpticalFile } | { large: LargeFile }
+);
+let selectedFile: Selection | null = null;
+let selectionController: AbortController | undefined;
 let generation = 0; // bumped on every restart; stale loops see it and die
 let resizeDisplay: (() => void) | null = null;
 // The animation export in flight, if any. It snapshots payload and settings at
@@ -175,12 +185,12 @@ function currentExportFormat(): ExportFormat {
  *  reporting owns the line. */
 let estimateRun = 0;
 async function updateExportEstimate(): Promise<void> {
-  if (activeExport || !selectedFile) return;
+  if (activeExport || !selectedFile || "large" in selectedFile) return;
   const run = ++estimateRun;
   const frameBytes = Number(cfgBytes.value);
   const gridCodes = Number(cfgGrid.value) || 1;
   const cycles = Number(cfgExportCycles.value);
-  const plan = planExport(selectedFile.payload.length, frameBytes, gridCodes, cycles);
+  const plan = planExport(selectedFile.packed.container.length, frameBytes, gridCodes, cycles);
   // The classic ZIP format cannot hold more entries; APNG can. Refuse with the
   // fix named rather than failing at the end of a long render.
   const overZipLimit = currentExportFormat() === "zip" && plan.animationFrames > ZIP_MAX_FRAMES;
@@ -193,7 +203,7 @@ async function updateExportEstimate(): Promise<void> {
     return;
   }
   const size = await estimateExportBytes({
-    payload: selectedFile.payload,
+    payload: selectedFile.packed.container,
     frameBytes,
     ecc: cfgEcc.value as EccLevel,
     gridCodes,
@@ -222,7 +232,7 @@ async function runExport(): Promise<void> {
     activeExport.cancelled = true;
     return;
   }
-  if (!selectedFile) return;
+  if (!selectedFile || "large" in selectedFile) return;
   const run = { cancelled: false };
   activeExport = run;
   exportButton.textContent = msg.send.exportCancel;
@@ -232,7 +242,7 @@ async function runExport(): Promise<void> {
   try {
     let shownPercent = -1;
     const result = await exportAnimation({
-      payload: selectedFile.payload,
+      payload: selectedFile.packed.container,
       frameBytes: Number(cfgBytes.value),
       ecc: cfgEcc.value as EccLevel,
       gridCodes: Number(cfgGrid.value) || 1,
@@ -275,6 +285,7 @@ async function runExport(): Promise<void> {
  *  mode switch does not silently resurrect the stopped stream. */
 function stopTransfer(): void {
   generation++;
+  selectionController?.abort();
   if (activeExport) activeExport.cancelled = true;
   selectedFile = null;
   setStageFullscreen(false);
@@ -314,6 +325,7 @@ window.addEventListener("keydown", (event) => {
 /** Switching what we're sending kills any stream in flight and clears the stage. */
 function applyMode(): void {
   generation++;
+  selectionController?.abort();
   if (activeExport) activeExport.cancelled = true;
   selectedFile = null;
   setStageFullscreen(false);
@@ -352,27 +364,28 @@ function applyMode(): void {
  */
 async function startSelection(
   status: string,
-  prepare: () => Promise<{ name: string; size: number; packed: PackedOpticalFile }>,
+  prepare: (signal: AbortSignal) => Promise<Selection>,
 ): Promise<void> {
+  selectionController?.abort();
+  const controller = new AbortController();
+  selectionController = controller;
   const selectionGeneration = ++generation;
   // The payload a running export describes is being replaced — abandon it.
   if (activeExport) activeExport.cancelled = true;
   selectedFile = null;
   stage.hidden = true;
+  showStreamPanels(false);
   setStatus(status);
   try {
-    const { name, size, packed } = await prepare();
+    const selection = await prepare(controller.signal);
     if (selectionGeneration !== generation) return;
-    selectedFile = {
-      name,
-      size,
-      payload: packed.container,
-      compression: packed.compression,
-      transmittedSize: packed.transmittedSize,
-    };
+    selectedFile = selection;
+    updateFilePicker();
     await startStream(true);
   } catch (error) {
-    showError(localizeError(error));
+    if (selectionGeneration === generation) showError(localizeError(error));
+  } finally {
+    if (selectionController === controller) selectionController = undefined;
   }
 }
 
@@ -389,7 +402,7 @@ async function selectDemo(fileName: string): Promise<void> {
 async function selectFile(): Promise<void> {
   const file = cfgFile.files?.[0];
   if (!file) return;
-  await startSelection(msg.send.preparingFile(file.name), async () => {
+  await startSelection(msg.send.preparingFile(file.name), async (signal) => {
     // Checked here, off File.size, rather than after reading the bytes: a file
     // well past the limit should be refused instantly instead of after the
     // browser has spent time and memory materialising it. Name the actual size —
@@ -397,8 +410,12 @@ async function selectFile(): Promise<void> {
     if (file.size === 0) {
       throw new Error(msg.send.fileEmpty(file.name));
     }
+    if (file.size > MAX_TRANSFER_FILE_BYTES) {
+      throw new Error(msg.send.fileOverLimit(file.name, formatBytesL(file.size), MAX_TRANSFER_FILE_LABEL));
+    }
     if (file.size > MAX_FILE_BYTES) {
-      throw new Error(msg.send.fileOverLimit(file.name, formatBytesL(file.size), MAX_FILE_LABEL));
+      const digest = hexToBytes(await hashBlob(file, signal));
+      return { name: file.name, size: file.size, large: { file, digest } };
     }
     const bytes = new Uint8Array(await file.arrayBuffer());
     return { name: file.name, size: file.size, packed: await packFile(file.name, file.type, bytes) };
@@ -452,7 +469,9 @@ async function main() {
   applyMode();
   window.addEventListener("resize", () => resizeDisplay?.());
   for (const el of [cfgFps, cfgBytes, cfgEcc, cfgGrid, cfgSize]) {
-    el.addEventListener("change", () => void startStream());
+    el.addEventListener("change", () => {
+      if (selectedFile) void startStream();
+    });
   }
   for (const el of [cfgExportFormat, cfgExportFps, cfgExportScale, cfgExportCycles]) {
     el.addEventListener("change", () => void updateExportEstimate());
@@ -470,7 +489,7 @@ function scrollStageIntoView() {
   });
 }
 
-async function startStream(revealStage = false) {
+async function startStream(revealStage = false, segmentIndex = 0, round = 0) {
   const gen = ++generation;
   resizeDisplay = null;
   // Stale until this stream's first frame locks its version and refills them.
@@ -479,7 +498,26 @@ async function startStream(revealStage = false) {
     setStatus(currentMode() === "snippet" ? msg.send.statusPasteText : msg.send.statusChooseFile);
     return;
   }
-  const { name, size: fileSize, payload, compression, transmittedSize } = selectedFile;
+  const selection = selectedFile;
+  const { name, size: fileSize } = selection;
+  let segment: Segment | undefined;
+  let packed: PackedOpticalFile;
+  if ("large" in selection) {
+    const { file, digest } = selection.large;
+    segment = { digest, fileSize, index: segmentIndex };
+    const offset = segmentIndex * SEGMENT_BYTES;
+    try {
+      const bytes = new Uint8Array(await file.slice(offset, offset + SEGMENT_BYTES).arrayBuffer());
+      if (gen !== generation) return;
+      packed = await packFile(name, file.type, bytes);
+    } catch (error) {
+      if (gen === generation) showError(localizeError(error));
+      return;
+    }
+  } else {
+    packed = selection.packed;
+  }
+  const { container: payload, compression, transmittedSize } = packed;
   if (gen !== generation) return; // superseded while fetching
   const txFps = Number(cfgFps.value);
   const frameBytes = Number(cfgBytes.value);
@@ -492,11 +530,13 @@ async function startStream(revealStage = false) {
   const { cols: gridCols, rows: gridRows } = gridDims(gridCodes);
   const displayPx = Number(cfgSize.value);
 
-  const sessionId = (Math.floor(Math.random() * 0xffff) + 1) & 0xffff;
-  const blockLen = blockLength(frameBytes);
+  const sessionId = segment
+    ? 1 + ((((segment.digest[0]! << 8) | segment.digest[1]!) + segment.index) % 0xffff)
+    : Math.floor(Math.random() * 0xffff) + 1;
+  const blockLen = segment ? frameBytes - SEGMENT_HEADER_LEN : blockLength(frameBytes);
   // Keep selectedFile on this path — raising bytes/frame back up is the fix,
   // and dropping the pick would hide that.
-  if (!fitsInOneStream(payload.length, frameBytes)) {
+  if (!segment && !fitsInOneStream(payload.length, frameBytes)) {
     // Name a setting that is actually in the dropdown, not the bare minimum.
     const offered = [...cfgBytes.options].map((option) => Number(option.value));
     const suggestion =
@@ -524,6 +564,7 @@ async function startStream(revealStage = false) {
     // protocol.ts). Spelled out rather than defaulted so adding a flag is a
     // decision made here, not an omission.
     flags: 0,
+    segment,
   };
 
   let version: number | undefined; // locked after the first frame
@@ -535,7 +576,8 @@ async function startStream(revealStage = false) {
   // the same dimensions), so a mid-stream resize repaints from here instead of
   // leaving blank cells until the stagger rotation reaches them again.
   const cells: (ImageData | null)[] = new Array<ImageData | null>(gridCodes).fill(null);
-  let nextSeq = 0;
+  const range = segment ? segmentFrameRange(fileSize, encoder.k, txFps, gridCodes, round) : undefined;
+  let nextSeq = range?.first ?? 0;
   stage.hidden = false;
 
   const sizeCanvas = () => {
@@ -622,7 +664,9 @@ async function startStream(revealStage = false) {
       spec("spec-frame").textContent = msg.send.frameBytesValue(String(frameBytes), gridCodes);
       spec("spec-qr").textContent =
         `V${version}${gridCodes > 1 ? ` ×${gridCodes}` : ""} · ECC ${ecc}`;
-      spec("spec-payload").textContent = `${name} · ${formatBytesL(fileSize)}`;
+      spec("spec-payload").textContent = segment
+        ? `${name} · ${formatBytesL(fileSize)} · ${transferCopy().sending(fmtInt(segmentIndex + 1), fmtInt(segmentCount(fileSize)))}`
+        : `${name} · ${formatBytesL(fileSize)}`;
       spec("spec-compression").textContent =
         compression === "gzip" ? msg.send.gzipTo(formatBytesL(transmittedSize)) : msg.send.compressionNone;
       spec("spec-k").textContent = `K = ${encoder.k}`;
@@ -643,6 +687,7 @@ async function startStream(revealStage = false) {
       streamName.className = "stream-file";
       streamName.textContent = name;
       specs.append(streamName, after);
+      if (segment) specs.append(` · ${transferCopy().sending(fmtInt(segmentIndex + 1), fmtInt(segmentCount(fileSize)))}`);
       // The tail of the status line is the door to the share dialog.
       const share = document.createElement("button");
       share.type = "button";
@@ -704,7 +749,10 @@ async function startStream(revealStage = false) {
   const pump = (max = lookahead) => {
     if (generatorFailed || gen !== generation) return;
     try {
-      for (let n = 0; n < max && queue.length < lookahead; n++) queue.push(makeCell());
+      for (let n = 0; n < max && queue.length < lookahead; n++) {
+        if (range && nextSeq >= range.end) break;
+        queue.push(makeCell());
+      }
     } catch (err) {
       // e.g. frame bytes over capacity for the chosen ECC level
       generatorFailed = true;
@@ -772,6 +820,11 @@ async function startStream(revealStage = false) {
       const img = queue.shift();
       pump(1);
       if (!img) {
+        if (range && nextSeq >= range.end) {
+          const next = (segmentIndex + 1) % segmentCount(fileSize);
+          void startStream(false, next, round + Number(next === 0));
+          return;
+        }
         nextAt = now + subInterval;
         break;
       }

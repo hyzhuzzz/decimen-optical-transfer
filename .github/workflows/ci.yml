@@ -4,6 +4,7 @@ on:
   push:
     branches: [main, "release/**"]
   pull_request:
+  workflow_dispatch:
 
 permissions:
   contents: read
@@ -15,7 +16,7 @@ concurrency:
 
 jobs:
   build:
-    runs-on: ubuntu-latest
+    runs-on: ubuntu-24.04
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-node@v4
@@ -25,11 +26,16 @@ jobs:
       - run: npm ci
       - run: npm test
       - run: npm run build:all
+      - name: Offline sender in Chrome on Ubuntu
+        run: |
+          npm install --prefix "$RUNNER_TEMP/decimen-browser" --no-save --no-audit --no-fund playwright-core@1.65.2
+          node tests/standalone-sender-smoke.mjs "$RUNNER_TEMP/decimen-browser/node_modules/playwright-core/index.mjs" "$(command -v google-chrome)"
       # A regression here means the inlined worker or wasm leaked into the
       # served bundle — see build/use-inline-variants.ts. The bound is an
       # order-of-magnitude tripwire, not a byte budget: the leak it exists to
       # catch adds hundreds of KB. Re-margined 20000 → 24000 in 0.5.0, when
       # wire-v3 verdicts and auto-show legitimately grew the chunk past 20 KB.
+      # Window capture and resumable segments raise the budget to 27 KB.
       - name: Served receive chunk stays small
         run: |
           shopt -s nullglob
@@ -43,7 +49,7 @@ jobs:
           fi
           bytes=$(stat -c%s "${chunks[0]}")
           echo "receive chunk: ${chunks[0]} — $bytes bytes"
-          test "$bytes" -lt 24000
+          test "$bytes" -lt 27000
 
       # rootPwaHead() in build/root-pwa-head.ts already asserts this at build
       # time, but only against the HTML it rewrote. This checks the files on disk

@@ -6,6 +6,10 @@ Fill the camera view with the code and prop the phone against something — auto
 
 Progress counts **frames collected**, not blocks solved — fountain decoding back-loads its solve cascade, so the bar is estimated from frame rate and only verified completion reaches 100%.
 
+On desktop Chrome or Edge, **Scan window** opens the browser's share picker. Choose the application window that displays the sender's QR codes. **Stop scanning** releases the shared window. You can share it again to continue receiving.
+
+Files above 64 MiB arrive as fountain-coded segments. Verified segments are saved in IndexedDB. If you reopen the receiver and scan the same file, it picks up the missing segments. The download appears after the entire file passes its SHA-256 check. **Clear saved file segments** removes saved progress and any completed large transfers kept by the browser.
+
 ## When it lands
 
 - The file is verified against its SHA-256 before anything is offered.

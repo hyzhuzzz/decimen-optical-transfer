@@ -331,12 +331,12 @@ test("a v3 receiver names a pre-versioning sender instead of going quiet", () =>
 });
 
 test("a v3 receiver names a newer sender instead of going quiet", () => {
-  const verdict = classifyFrame(withByte(2, WIRE_VERSION + 1));
-  assert.deepEqual(verdict, { kind: "newer-sender", version: WIRE_VERSION + 1 });
+  const verdict = classifyFrame(withByte(2, WIRE_VERSION + 2));
+  assert.deepEqual(verdict, { kind: "newer-sender", version: WIRE_VERSION + 2 });
   assert.match(frameVerdictMessage(verdict)!, /newer Decimen format/);
   // The whole point: an install in the field that predates a format can still
   // explain itself, which is what store binaries need and v2 could not do.
-  assert.equal(parseFrame(withByte(2, WIRE_VERSION + 1)), null);
+  assert.equal(parseFrame(withByte(2, WIRE_VERSION + 2)), null);
 });
 
 test("a v3 receiver names an older versioned sender too", () => {
