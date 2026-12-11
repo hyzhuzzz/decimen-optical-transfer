@@ -35,18 +35,17 @@ Inside the fountain payload, a container preserves filename, media type, optiona
 
 ## Segmented files
 
-Transfers above 64 MiB use version 4, which appends 37 bytes to the version 3
+Screen Transfer sends all non-empty files with version 4, which appends 37 bytes to the version 3
 frame header. Bytes 22–53 hold the original file's SHA-256, bytes 54–57 hold its
 original size as a little-endian u32, and byte 58 holds the zero-based segment
 index. The maximum file size is 2 GiB (2,147,483,648 bytes), which fills all 256
 segment indices. Segments are 8 MiB except for the last one. Each carries its
 own existing file container and fountain stream.
-The sender displays full fountain cycles for each segment before advancing and
-uses fresh repair frames on later passes.
+The sender locks each segment by default. Both sides derive up to 12 contiguous groups from the coded block count. Group selection changes which systematic frames are scheduled. The header and payload format stay the same.
 
 The receiver commits each verified slice to IndexedDB under its file digest and
 index. The download is assembled in index order and exposed after the original
-SHA-256 passes. Version 3 remains available for single-stream transfers.
+SHA-256 passes. The receiver also accepts earlier version 3 file streams.
 
 ## QR layer
 

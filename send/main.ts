@@ -19,27 +19,11 @@ import {
   fmtInt,
   fmtNumber,
   formatBytesL,
-  formatDurationL,
   initI18n,
   localizeError,
   msg,
 } from "../shared/i18n";
 import { QUIET_ZONE_MODULES as MARGIN, createFrameQr, type EccLevel, type FrameQr } from "./qr-frame";
-import {
-  ZIP_MAX_FRAMES,
-  estimateExportBytes,
-  exportAnimation,
-  planExport,
-  type ExportFormat,
-} from "./export";
-import {
-  MAX_SOURCE_BLOCKS,
-  blockLength,
-  fitsInOneStream,
-  minimumFrameBytes,
-  smallestSufficientFrameSize,
-  sourceBlockCount,
-} from "../shared/frame-capacity";
 import { hexToBytes } from "@noble/hashes/utils.js";
 import { LTEncoder } from "../shared/fountain";
 import { groupPlayback, lockedSegmentSequence, lockedSegmentSweepLength, segmentFrameRange, segmentSequence } from "./segment-carousel";
@@ -54,9 +38,7 @@ import {
 } from "../shared/segments";
 import { transferCopy } from "../shared/transfer-copy";
 import { compactWindow } from "../shared/compact-window";
-import { MAX_SNIPPET_BYTES, packSnippet } from "../shared/snippet";
 import {
-  MAX_FILE_BYTES,
   SEGMENT_HEADER_LEN,
   fnv1a,
   packFile,
@@ -66,21 +48,11 @@ import {
 } from "../shared/protocol";
 import { statusLine } from "../shared/status-line";
 import { requestScreenWakeLock } from "../shared/wake-lock";
-import { wireShareDialog } from "../shared/share-dialog";
 
 await initI18n();
 compactWindow("send");
 
 const LOOKAHEAD = 3;
-
-// `npm run demo` (vite --mode demo). Locks the sender to the two bundled
-// payloads so the app can be left running in front of strangers without
-// handing them a file picker into the host machine.
-const DEMO = import.meta.env.VITE_DEMO === "1";
-// `npm run benchmark` (vite --mode benchmark). Same shape as demo mode but
-// locked to the canonical 1 MB benchmark payload, so every record run
-// transfers the exact bytes the promotion gate pins (build/benchmarks.ts).
-const BENCHMARK = import.meta.env.VITE_BENCHMARK === "1";
 
 const canvas = document.getElementById("qr") as HTMLCanvasElement;
 const stage = document.getElementById("stage") as HTMLDivElement;
@@ -101,47 +73,21 @@ const specs = document.getElementById("specs")!;
 const cfgFile = document.getElementById("cfg-file") as HTMLInputElement;
 const filePickerLabel = document.getElementById("file-picker-label")!;
 const filePickerButton = document.getElementById("file-picker-button")!;
-const toolTitle = document.getElementById("tool-title")!;
-const snippetText = document.getElementById("snippet-text") as HTMLTextAreaElement;
-const snippetLabel = document.getElementById("snippet-label")!;
-const sendSnippetBtn = document.getElementById("send-snippet") as HTMLButtonElement;
 const paneFile = document.getElementById("pane-file")!;
-const paneSnippet = document.getElementById("pane-snippet")!;
-const paneDemo = document.getElementById("pane-demo")!;
-const modePicker = document.getElementById("mode-picker")!;
-const modeInputs = [...document.querySelectorAll<HTMLInputElement>('input[name="send-mode"]')];
 const streamSpecs = document.getElementById("stream-specs")!;
-const footerHint = document.getElementById("footer-hint")!;
-const exportPanel = document.getElementById("export-panel") as HTMLDetailsElement;
-const cfgExportFormat = document.getElementById("cfg-export-format") as HTMLSelectElement;
-const cfgExportFps = document.getElementById("cfg-export-fps") as HTMLSelectElement;
-const cfgExportScale = document.getElementById("cfg-export-scale") as HTMLSelectElement;
-const cfgExportCycles = document.getElementById("cfg-export-cycles") as HTMLSelectElement;
-const exportEstimate = document.getElementById("export-estimate")!;
-const exportButton = document.getElementById("export-start") as HTMLButtonElement;
 const spec = (id: string) => document.getElementById(id)!;
 
-/** Panels that only mean something while a stream is up: inside Transfer
- *  settings, the spec grid and the animation-export subsection under it; and
- *  the receiver hint under the status line. */
 function showStreamPanels(visible: boolean): void {
   streamSpecs.hidden = !visible;
-  footerHint.hidden = !visible;
-  exportPanel.hidden = !visible || !!selectedFile && "large" in selectedFile;
-  if (!exportPanel.hidden) void updateExportEstimate();
 }
 
-const openShareDialog = wireShareDialog();
 const cfgFps = document.getElementById("cfg-fps") as HTMLSelectElement;
 const cfgBytes = document.getElementById("cfg-bytes") as HTMLSelectElement;
 const cfgEcc = document.getElementById("cfg-ecc") as HTMLSelectElement;
 const cfgGrid = document.getElementById("cfg-grid") as HTMLSelectElement;
 const cfgSize = document.getElementById("cfg-size") as HTMLInputElement;
 
-type LargeFile = { file: File; digest: Uint8Array };
-type Selection = { name: string; size: number } & (
-  { packed: PackedOpticalFile } | { large: LargeFile }
-);
+type Selection = { file: File; digest: Uint8Array };
 let selectedFile: Selection | null = null;
 let currentSegment = 0;
 let carouselRound = 0;
@@ -149,14 +95,6 @@ const lockedSweeps = new Map<number, number>();
 let selectionController: AbortController | undefined;
 let generation = 0; // bumped on every restart; stale loops see it and die
 let resizeDisplay: (() => void) | null = null;
-// The animation export in flight, if any. It snapshots payload and settings at
-// click time, so knob changes let it finish; only losing the payload it
-// describes (new pick, stop) cancels it. The button doubles as Cancel.
-let activeExport: { cancelled: boolean } | null = null;
-// The last export's blob URL. Kept alive so the download outlives this
-// function; reclaimed when the next export replaces it.
-let lastExportUrl: string | null = null;
-
 const specsLine = statusLine(specs);
 const setStatus = specsLine.setStatus;
 
@@ -199,128 +137,18 @@ lockSegment.onchange = () => {
 segmentPicker.onchange = () => selectSegment(Number(segmentPicker.value));
 nextSegment.onclick = () => selectSegment(currentSegment + 1);
 
-function currentMode(): "file" | "snippet" {
-  return modeInputs.find((input) => input.checked)?.value === "snippet" ? "snippet" : "file";
-}
-
 /** The picker reads as state — which file is armed — and the button offers
  *  the next action: pick when idle, stop when streaming. A rejected pick
  *  keeps the idle wording: the status line already names what went wrong,
  *  and nothing is streaming. */
 function updateFilePicker(): void {
-  const armed = currentMode() === "file" && selectedFile !== null;
+  const armed = selectedFile !== null;
   paneFile.classList.toggle("has-file", armed);
   filePickerButton.textContent = armed ? msg.send.stopTransfer : msg.send.selectFile;
   filePickerLabel.textContent =
     armed && selectedFile
-      ? msg.send.selectedFile(selectedFile.name)
+      ? msg.send.selectedFile(selectedFile.file.name)
       : fillRuntimeTokens(msg.send.anyFileUpTo);
-}
-
-function currentExportFormat(): ExportFormat {
-  return cfgExportFormat.value === "zip" ? "zip" : "apng";
-}
-
-/** The export panel's forecast line: frames, size, loop length. The size is
- *  measured, not modeled — estimateExportBytes samples one real frame — so
- *  this is async; the run counter drops a stale sample if the knobs moved (or
- *  an export started) while it rendered. Skipped mid-export, where progress
- *  reporting owns the line. */
-let estimateRun = 0;
-async function updateExportEstimate(): Promise<void> {
-  if (activeExport || !selectedFile || "large" in selectedFile) return;
-  const run = ++estimateRun;
-  const frameBytes = Number(cfgBytes.value);
-  const gridCodes = Number(cfgGrid.value) || 1;
-  const cycles = Number(cfgExportCycles.value);
-  const plan = planExport(selectedFile.packed.container.length, frameBytes, gridCodes, cycles);
-  // The classic ZIP format cannot hold more entries; APNG can. Refuse with the
-  // fix named rather than failing at the end of a long render.
-  const overZipLimit = currentExportFormat() === "zip" && plan.animationFrames > ZIP_MAX_FRAMES;
-  exportButton.disabled = overZipLimit;
-  if (overZipLimit) {
-    exportEstimate.textContent = msg.send.exportZipLimit(
-      fmtInt(plan.animationFrames),
-      fmtInt(ZIP_MAX_FRAMES),
-    );
-    return;
-  }
-  const size = await estimateExportBytes({
-    payload: selectedFile.packed.container,
-    frameBytes,
-    ecc: cfgEcc.value as EccLevel,
-    gridCodes,
-    scale: Number(cfgExportScale.value),
-    cycles,
-    format: currentExportFormat(),
-  });
-  if (run !== estimateRun || activeExport || !selectedFile) return;
-  exportEstimate.textContent = msg.send.exportEstimate(
-    fmtInt(plan.animationFrames),
-    formatBytesL(size),
-    formatDurationL(plan.animationFrames / Number(cfgExportFps.value)),
-  );
-}
-
-/**
- * Render the armed payload into a downloadable animation file.
- *
- * Everything is snapshotted at click time, so the export stays internally
- * consistent whatever the knobs do afterwards. Runs on the main thread with
- * cooperative yields — the standalone build's CSP has no room for a worker —
- * and reports progress through the estimate line.
- */
-async function runExport(): Promise<void> {
-  if (activeExport) {
-    activeExport.cancelled = true;
-    return;
-  }
-  if (!selectedFile || "large" in selectedFile) return;
-  const run = { cancelled: false };
-  activeExport = run;
-  exportButton.textContent = msg.send.exportCancel;
-  const format = currentExportFormat();
-  const baseName = currentMode() === "snippet" ? "text" : selectedFile.name;
-  let failed = false;
-  try {
-    let shownPercent = -1;
-    const result = await exportAnimation({
-      payload: selectedFile.packed.container,
-      frameBytes: Number(cfgBytes.value),
-      ecc: cfgEcc.value as EccLevel,
-      gridCodes: Number(cfgGrid.value) || 1,
-      format,
-      fps: Number(cfgExportFps.value),
-      scale: Number(cfgExportScale.value),
-      cycles: Number(cfgExportCycles.value),
-      sessionId: (Math.floor(Math.random() * 0xffff) + 1) & 0xffff,
-      onProgress: (done, total) => {
-        const percent = Math.floor((done * 100) / total);
-        if (percent === shownPercent || run.cancelled) return;
-        shownPercent = percent;
-        exportEstimate.textContent = msg.send.exportProgress(fmtInt(percent));
-      },
-      isCancelled: () => run.cancelled,
-    });
-    if (result !== null) {
-      if (lastExportUrl) URL.revokeObjectURL(lastExportUrl);
-      const url = URL.createObjectURL(new Blob(result.parts as BlobPart[], { type: result.mimeType }));
-      lastExportUrl = url;
-      const link = document.createElement("a");
-      link.href = url;
-      link.download = `${baseName}.decimen.${result.extension}`;
-      link.click();
-    }
-  } catch (error) {
-    failed = true;
-    exportEstimate.textContent = msg.send.exportFailed(localizeError(error));
-  } finally {
-    activeExport = null;
-    exportButton.textContent = msg.send.exportStart;
-  }
-  // Cancelled or done: hand the line back to the forecast. A failure keeps its
-  // message up — repainting the estimate would erase the only explanation.
-  if (!failed) void updateExportEstimate();
 }
 
 /** Tear the stream down and disarm the picker. The input is cleared so the
@@ -329,7 +157,6 @@ async function runExport(): Promise<void> {
 function stopTransfer(): void {
   generation++;
   selectionController?.abort();
-  if (activeExport) activeExport.cancelled = true;
   selectedFile = null;
   updateSegmentControls(0);
   setStageFullscreen(false);
@@ -385,40 +212,6 @@ window.addEventListener("keydown", (event) => {
   }
 });
 
-/** Switching what we're sending kills any stream in flight and clears the stage. */
-function applyMode(): void {
-  generation++;
-  selectionController?.abort();
-  if (activeExport) activeExport.cancelled = true;
-  selectedFile = null;
-  updateSegmentControls(0);
-  setStageFullscreen(false);
-  stage.hidden = true;
-  fillScreen.hidden = true;
-  showStreamPanels(false);
-
-  if (DEMO || BENCHMARK) {
-    modePicker.hidden = true;
-    paneFile.hidden = true;
-    paneSnippet.hidden = true;
-    paneDemo.hidden = false;
-    setStatus(BENCHMARK ? msg.send.statusBenchmark : msg.send.statusChooseDemo);
-    return;
-  }
-
-  const mode = currentMode();
-  paneDemo.hidden = true;
-  paneFile.hidden = mode !== "file";
-  paneSnippet.hidden = mode !== "snippet";
-  // The heading used to say "Send a file" even with Text snippet selected.
-  toolTitle.textContent = mode === "snippet" ? msg.send.titleSnippet : msg.send.titleFile;
-  setStatus(mode === "snippet" ? msg.send.statusPasteText : msg.send.statusChooseFile);
-  updateFilePicker();
-  // A file left in the picker survives the switch, so re-arm it rather than
-  // leaving a filename on screen next to "choose a file to begin".
-  if (mode === "file" && cfgFile.files?.[0]) void selectFile();
-}
-
 /**
  * The one path from "user picked something" to a running stream.
  *
@@ -435,8 +228,6 @@ async function startSelection(
   const controller = new AbortController();
   selectionController = controller;
   const selectionGeneration = ++generation;
-  // The payload a running export describes is being replaced — abandon it.
-  if (activeExport) activeExport.cancelled = true;
   selectedFile = null;
   updateSegmentControls(0);
   lockedSweeps.clear();
@@ -458,16 +249,6 @@ async function startSelection(
   }
 }
 
-/** Demo payloads ship in public/, so they sit at the site root beside /send/. */
-async function selectDemo(fileName: string): Promise<void> {
-  await startSelection(msg.send.loadingDemo(fileName), async () => {
-    const response = await fetch(`../${fileName}`);
-    if (!response.ok) throw new Error(msg.send.demoLoadFailed(fileName, response.status));
-    const bytes = new Uint8Array(await response.arrayBuffer());
-    return { name: fileName, size: bytes.length, packed: await packFile(fileName, "image/png", bytes) };
-  });
-}
-
 async function selectFile(): Promise<void> {
   const file = cfgFile.files?.[0];
   if (!file) return;
@@ -482,70 +263,30 @@ async function selectFile(): Promise<void> {
     if (file.size > MAX_TRANSFER_FILE_BYTES) {
       throw new Error(msg.send.fileOverLimit(file.name, formatBytesL(file.size), MAX_TRANSFER_FILE_LABEL));
     }
-    if (file.size > MAX_FILE_BYTES) {
-      const digest = hexToBytes(await hashBlob(file, signal));
-      return { name: file.name, size: file.size, large: { file, digest } };
-    }
-    const bytes = new Uint8Array(await file.arrayBuffer());
-    return { name: file.name, size: file.size, packed: await packFile(file.name, file.type, bytes) };
+    return { file, digest: hexToBytes(await hashBlob(file, signal)) };
   });
   updateFilePicker();
 }
 
-async function selectSnippet(): Promise<void> {
-  await startSelection(msg.send.preparingSnippet, async () => {
-    const packed = await packSnippet(snippetText.value);
-    return { name: msg.send.modeSnippet, size: packed.originalSize, packed };
-  });
-}
-
 async function main() {
-  // Both bounds come from MAX_SNIPPET_BYTES so they can't drift apart. maxLength
-  // counts UTF-16 units and the real check counts UTF-8 bytes, which are never
-  // fewer — so this is a loose guard and packSnippet() remains authoritative.
-  snippetText.maxLength = MAX_SNIPPET_BYTES;
-  snippetLabel.textContent = fillRuntimeTokens(msg.send.snippetLabelWithMax);
-
+  document.title = copy.sendTitle;
+  document.getElementById("tool-title")!.textContent = copy.sendFile;
+  document.querySelector(".brand > :last-child")!.textContent = copy.appName;
   document.querySelector('.mode-nav a[href="../send/"]')?.setAttribute("aria-current", "page");
-  if (DEMO || BENCHMARK) {
-    const current = document.querySelector('.mode-nav a[href="../send/"]');
-    if (current) current.textContent = BENCHMARK ? msg.send.navBenchmark : msg.send.navDemo;
-    const paneLabel = paneDemo.querySelector("span");
-    if (BENCHMARK && paneLabel) paneLabel.textContent = msg.send.benchmarkPayload;
-    // Benchmark preset: 4 codes (2×2). The announcement records the actual
-    // settings either way; this just makes the canonical rig the default.
-    if (BENCHMARK) cfgGrid.value = "4";
-    for (const button of document.querySelectorAll<HTMLButtonElement>("[data-demo]")) {
-      // Benchmark mode shows only the canonical payload; demo mode hides it.
-      button.hidden = BENCHMARK ? !button.hasAttribute("data-benchmark") : button.hasAttribute("data-benchmark");
-      button.addEventListener("click", () => void selectDemo(button.dataset.demo!));
-    }
-  } else {
-    cfgFile.addEventListener("change", () => void selectFile());
-    // While a file is armed the picker label must NOT open the file dialog:
-    // preventDefault cancels the label→input forwarding, and only the button
-    // (or a keyboard activation of the hidden input, whose click bubbles up
-    // through the label) stops the stream.
-    paneFile.addEventListener("click", (event) => {
-      if (!paneFile.classList.contains("has-file")) return;
-      event.preventDefault();
-      const target = event.target instanceof Element ? event.target : null;
-      if (target && (target.closest(".file-picker-button") || target === cfgFile)) stopTransfer();
-    });
-    sendSnippetBtn.addEventListener("click", () => void selectSnippet());
-    for (const input of modeInputs) input.addEventListener("change", applyMode);
-  }
-  applyMode();
+  cfgFile.addEventListener("change", () => void selectFile());
+  paneFile.addEventListener("click", (event) => {
+    if (!paneFile.classList.contains("has-file")) return;
+    event.preventDefault();
+    const target = event.target instanceof Element ? event.target : null;
+    if (target && (target.closest(".file-picker-button") || target === cfgFile)) stopTransfer();
+  });
+  updateFilePicker();
   window.addEventListener("resize", () => resizeDisplay?.());
   for (const el of [cfgFps, cfgBytes, cfgEcc, cfgGrid, cfgSize]) {
     el.addEventListener("change", () => {
       if (selectedFile) void startStream(false, currentSegment, carouselRound);
     });
   }
-  for (const el of [cfgExportFormat, cfgExportFps, cfgExportScale, cfgExportCycles]) {
-    el.addEventListener("change", () => void updateExportEstimate());
-  }
-  exportButton.addEventListener("click", () => void runExport());
   await requestScreenWakeLock();
 }
 
@@ -564,36 +305,31 @@ async function startStream(revealStage = false, segmentIndex = 0, round = 0) {
   // Stale until this stream's first frame locks its version and refills them.
   showStreamPanels(false);
   if (!selectedFile) {
-    setStatus(currentMode() === "snippet" ? msg.send.statusPasteText : msg.send.statusChooseFile);
+    setStatus(msg.send.statusChooseFile);
     return;
   }
-  const selection = selectedFile;
-  const { name, size: fileSize } = selection;
+  const { file, digest } = selectedFile;
+  const { name, size: fileSize } = file;
+  const count = segmentCount(fileSize);
   currentSegment = segmentIndex;
   carouselRound = round;
-  updateSegmentControls("large" in selection ? segmentCount(fileSize) : 0);
-  let segment: Segment | undefined;
+  updateSegmentControls(count);
+  const segment: Segment = { digest, fileSize, index: segmentIndex };
+  const offset = segmentIndex * SEGMENT_BYTES;
   let packed: PackedOpticalFile;
-  if ("large" in selection) {
-    const { file, digest } = selection.large;
-    segment = { digest, fileSize, index: segmentIndex };
-    const offset = segmentIndex * SEGMENT_BYTES;
-    try {
-      const bytes = new Uint8Array(await file.slice(offset, offset + SEGMENT_BYTES).arrayBuffer());
-      if (gen !== generation) return;
-      packed = await packFile(name, file.type, bytes);
-    } catch (error) {
-      if (gen === generation) showError(localizeError(error));
-      return;
-    }
-  } else {
-    packed = selection.packed;
+  try {
+    const bytes = new Uint8Array(await file.slice(offset, offset + SEGMENT_BYTES).arrayBuffer());
+    if (gen !== generation) return;
+    packed = await packFile(name, file.type, bytes);
+  } catch (error) {
+    if (gen === generation) showError(localizeError(error));
+    return;
   }
   const { container: payload, compression, transmittedSize } = packed;
   if (gen !== generation) return; // superseded while fetching
   const txFps = Number(cfgFps.value);
   const frameBytes = Number(cfgBytes.value);
-  const ecc = cfgEcc.value as "L" | "M" | "Q" | "H";
+  const ecc = cfgEcc.value as EccLevel;
   // Grid layouts: 2, 4 or 6 independent fountain frames on screen at once,
   // tiled as same-version QRs. Same header, same capacity math — each code is
   // an ordinary frame, so the receiver's fountain needs no notion of "layout".
@@ -604,28 +340,8 @@ async function startStream(revealStage = false, segmentIndex = 0, round = 0) {
   let gridRows = baseGrid.rows;
   const displayPx = Number(cfgSize.value);
 
-  const sessionId = segment
-    ? 1 + ((((segment.digest[0]! << 8) | segment.digest[1]!) + segment.index) % 0xffff)
-    : Math.floor(Math.random() * 0xffff) + 1;
-  const blockLen = segment ? frameBytes - SEGMENT_HEADER_LEN : blockLength(frameBytes);
-  // Keep selectedFile on this path — raising bytes/frame back up is the fix,
-  // and dropping the pick would hide that.
-  if (!segment && !fitsInOneStream(payload.length, frameBytes)) {
-    // Name a setting that is actually in the dropdown, not the bare minimum.
-    const offered = [...cfgBytes.options].map((option) => Number(option.value));
-    const suggestion =
-      smallestSufficientFrameSize(payload.length, offered) ?? minimumFrameBytes(payload.length);
-    showError(
-      msg.send.capacityError(
-        formatBytesL(payload.length),
-        fmtInt(sourceBlockCount(payload.length, frameBytes)),
-        String(frameBytes),
-        fmtInt(MAX_SOURCE_BLOCKS),
-        String(suggestion),
-      ),
-    );
-    return;
-  }
+  const sessionId = 1 + ((((digest[0]! << 8) | digest[1]!) + segmentIndex) % 0xffff);
+  const blockLen = frameBytes - SEGMENT_HEADER_LEN;
   const encoder = new LTEncoder(payload, blockLen, sessionId);
   const header: FrameHeader = {
     sessionId,
@@ -634,9 +350,6 @@ async function startStream(revealStage = false, segmentIndex = 0, round = 0) {
     blockLen,
     totalLen: payload.length,
     payloadFnv: fnv1a(payload),
-    // No feature bits: this build sends the plain v3 format (see FLAG_* in
-    // protocol.ts). Spelled out rather than defaulted so adding a flag is a
-    // decision made here, not an omission.
     flags: 0,
     segment,
   };
@@ -650,14 +363,14 @@ async function startStream(revealStage = false, segmentIndex = 0, round = 0) {
   // the same dimensions), so a mid-stream resize repaints from here instead of
   // leaving blank cells until the stagger rotation reaches them again.
   const cells: (ImageData | null)[] = new Array<ImageData | null>(gridCodes).fill(null);
-  const locked = !!segment && lockSegment.checked;
-  const range = segment && !locked ? segmentFrameRange(fileSize, encoder.k, txFps, gridCodes, round) : undefined;
+  const locked = count === 1 || lockSegment.checked;
+  const range = locked ? undefined : segmentFrameRange(encoder.k, txFps, gridCodes, round);
   const fullSweep = locked ? lockedSegmentSweepLength(encoder.k, gridCodes) : 0;
   let sweepLength = fullSweep;
   let focus: ReturnType<typeof groupPlayback> | undefined;
   let nextSeq = locked ? (lockedSweeps.get(segmentIndex) ?? 0) * sweepLength : range?.first ?? 0;
   let presented = nextSeq;
-  groupControls.hidden = !locked;
+  groupControls.hidden = !locked || encoder.k === 1;
   stage.hidden = false;
   fillScreen.hidden = false;
 
@@ -731,10 +444,9 @@ async function startStream(revealStage = false, segmentIndex = 0, round = 0) {
     const position = nextSeq++;
     const seq = focus ? focus.sequence(position)
       : locked ? lockedSegmentSequence(encoder.k, gridCodes, position)
-      : segment ? segmentSequence(encoder.k, position) : position;
+      : segmentSequence(encoder.k, position);
     const bytes = packFrame({ ...header, seq }, encoder.encode(seq));
-    // Pinned mask and version locking live in qr-frame.ts, shared with the
-    // animation exporter so the two paths cannot drift apart.
+    // Keep the mask and version stable across the live stream.
     return createFrameQr(bytes, ecc, version);
   };
 
@@ -754,9 +466,8 @@ async function startStream(revealStage = false, segmentIndex = 0, round = 0) {
       spec("spec-frame").textContent = msg.send.frameBytesValue(String(frameBytes), gridCodes);
       spec("spec-qr").textContent =
         `V${version}${gridCodes > 1 ? ` ×${gridCodes}` : ""} · ECC ${ecc}`;
-      spec("spec-payload").textContent = segment
-        ? `${name} · ${formatBytesL(fileSize)} · ${transferCopy().sending(fmtInt(segmentIndex + 1), fmtInt(segmentCount(fileSize)))}`
-        : `${name} · ${formatBytesL(fileSize)}`;
+      const part = copy.sending(fmtInt(segmentIndex + 1), fmtInt(count));
+      spec("spec-payload").textContent = `${name} · ${formatBytesL(fileSize)} · ${part}`;
       spec("spec-compression").textContent =
         compression === "gzip" ? msg.send.gzipTo(formatBytesL(transmittedSize)) : msg.send.compressionNone;
       spec("spec-k").textContent = `K = ${encoder.k}`;
@@ -777,14 +488,7 @@ async function startStream(revealStage = false, segmentIndex = 0, round = 0) {
       streamName.className = "stream-file";
       streamName.textContent = name;
       specs.append(streamName, after);
-      if (segment) specs.append(` · ${transferCopy().sending(fmtInt(segmentIndex + 1), fmtInt(segmentCount(fileSize)))}`);
-      // The tail of the status line is the door to the share dialog.
-      const share = document.createElement("button");
-      share.type = "button";
-      share.className = "text-button";
-      share.textContent = msg.send.shareReceiverLink;
-      share.addEventListener("click", openShareDialog);
-      specs.append(share);
+      specs.append(` · ${part}`);
       // npm run diagnostics: announce this stream's settings so the server
       // log can pair them with the receiver's end-of-run report — the
       // receiver only ever learns k and blockLen from the wire, never the
@@ -863,7 +567,7 @@ async function startStream(revealStage = false, segmentIndex = 0, round = 0) {
   let cellCursor = 0;
   let nextAt = performance.now();
   let lastTickAt = performance.now();
-  if (locked) {
+  if (!groupControls.hidden) {
     const ranges = segmentGroupRanges(encoder.k);
     const selected = new Set<number>();
     const choose = (group: number) => {
@@ -943,7 +647,7 @@ async function startStream(revealStage = false, segmentIndex = 0, round = 0) {
       pump(1);
       if (!img) {
         if (range && nextSeq >= range.end) {
-          const next = (segmentIndex + 1) % segmentCount(fileSize);
+          const next = (segmentIndex + 1) % count;
           void startStream(false, next, round + Number(next === 0));
           return;
         }

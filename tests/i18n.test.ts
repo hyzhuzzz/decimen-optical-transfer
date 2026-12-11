@@ -242,10 +242,8 @@ test("every data-i18n key in the HTML pages resolves to a catalog string", () =>
       }
     }
   }
-  assert.ok(paths.size > 80, `suspiciously few marked strings (${paths.size})`);
-  // The standalone build swaps two keys in; they must exist even though no
-  // source page carries them.
-  paths.add("send.footerHintStandalone");
+  assert.ok(paths.size >= 30, `suspiciously few marked strings (${paths.size})`);
+  // The standalone build adds mode badges absent from the hosted pages.
   paths.add("chrome.modeBadgeSend");
   paths.add("chrome.modeBadgeReceive");
   for (const [code, catalog] of Object.entries(CATALOGS)) {

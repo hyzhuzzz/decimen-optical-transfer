@@ -15,7 +15,7 @@ import type { Plugin } from "vite";
  */
 export function licenseBanner(version: string, sourceUrl: string, nobleHashesNotice: string): Plugin {
   const text =
-    `Decimen Optical Transfer v${version} — https://decimen.app — ` +
+    `Screen Transfer v${version} — based on Decimen Optical Transfer — ` +
     `(c) 2026 Evan Crawley (Bash Alarmist) — SPDX-License-Identifier: AGPL-3.0-or-later — ` +
     `portions MIT: (c) 2026 Steve Dakh; Emscripten; @noble/hashes (see NOTICE) — ` +
     `Modified 2026-12-09 — Source: ${sourceUrl}`;

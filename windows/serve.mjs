@@ -61,7 +61,7 @@ createServer(async (request, response) => {
   console.error(error.code === "EADDRINUSE" ? `Already in use: ${origin}` : error.message);
   process.exitCode = 1;
 }).listen(4818, "127.0.0.1", () => {
-  console.log(`Decimen is ready. Open ${origin}/ in Edge or Chrome.`);
+  console.log(`Screen Transfer is ready. Open ${origin}/ in Edge or Chrome.`);
   console.log("Keep this window open. Press Ctrl+C to stop.");
   if (process.platform === "win32" && args.includes("--open")) {
     const browser = spawn("explorer.exe", [`${origin}/`], { detached: true, windowsHide: true, stdio: "ignore" });

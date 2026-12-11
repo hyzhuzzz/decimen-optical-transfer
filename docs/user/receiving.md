@@ -1,33 +1,7 @@
-# Receiving
+# 接收
 
-Open `/receive/`, tap **Start camera**, point it at the sender's code. There is no pairing: the receiver locks onto any Decimen stream mid-flight, works out on its own whether a file or text is arriving, and restarts cleanly if the sender does. It also cannot tell a live sender from an [exported animation](sending.md#export-animation) playing in a page or a video — point it at either.
+在 Windows 上启动本机接收页，在 Edge 或 Chrome 中点「扫描窗口」，选择显示发送二维码的应用窗口。可以展开预览检查画面是否完整。
 
-Fill the camera view with the code and prop the phone against something — autofocus hunting from hand tremor is the #1 throughput killer. On cameras that support it (Android, typically) continuous autofocus is enabled automatically.
+总进度包含片内已恢复的数据。当前片的小组进度可指导发送端选择组号补播。此时同一片中的其他小组会保留已收到的数据。当前片校验并保存后，发送端可切到下一片。整文件 SHA-256 校验通过后才提供下载。
 
-Progress counts **frames collected**, not blocks solved — fountain decoding back-loads its solve cascade, so the bar is estimated from frame rate and only verified completion reaches 100%.
-
-On desktop Chrome or Edge, **Scan window** opens the browser's share picker. Choose the application window that displays the sender's QR codes. **Stop scanning** releases the shared window. You can share it again to continue receiving.
-
-Files above 64 MiB arrive as fountain-coded segments. Verified segments are saved in IndexedDB. If you reopen the receiver and scan the same file, it picks up the missing segments. The download appears after the entire file passes its SHA-256 check. **Clear saved file segments** removes saved progress and any completed large transfers kept by the browser.
-
-## When it lands
-
-- The file is verified against its SHA-256 before anything is offered.
-- Images, video, and audio preview inline — video plays in the page (never autoplays), other files just get the **Save** link. Turn off **Show received files automatically** and the preview waits behind a **Show** button instead; see [Privacy](privacy.md).
-- **Receive another file** reloads into a fresh receiver.
-- **Clear Decimen cache** scrubs the received bytes from browser storage, and appears only when something is actually cached — see [Privacy](privacy.md).
-- Text snippets appear with a **Copy** button and exist only until the tab closes.
-
-**Live diagnostics** (capture/decode fps, goodput, frames, K) is collapsible during the transfer and becomes the **Transfer summary** when it ends.
-
-## Receive settings
-
-Camera settings apply live while the camera runs; a device that refuses a live reconfigure (iOS, sometimes) keeps the current stream and says so. Frame rates the camera reports it cannot reach are grayed out.
-
-| setting | default | notes |
-|---|---|---|
-| camera | auto | the device list fills in once the camera starts (browsers hide camera names until permission is granted); pick a specific one when auto grabs the wrong lens — front, or a telephoto — and the stream switches over live |
-| capture width | 1280 | 1920 costs decode time; 960 helps weak CPUs |
-| capture fps | 60 | iOS delivers 30 unless the exact rate is demanded — the app handles this |
-| decode workers | device max | one WASM decoder per worker; busy workers drop frames, which the fountain absorbs |
-| show received files automatically | on | the only setting that persists between sessions, and the only one read when a transfer *lands* rather than when the camera starts |
+浏览器存储已校验的分片和已保存的部分进度。回到同一浏览器配置及地址可以继续接收。停止扫描后，可使用「清除已保存的分片」清理本地续传数据。

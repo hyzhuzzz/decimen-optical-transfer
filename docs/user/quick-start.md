@@ -1,19 +1,8 @@
-# Quick start
+# 快速入门
 
-1. Open [decimen.app](https://decimen.app/) on both devices.
-2. On the sending device (a laptop is ideal): **Send**, pick a file. The QR stream starts immediately. Turn the screen brightness all the way up.
-3. On the receiving device (a phone): **Receive**, tap **Start camera**, point it at the code. Fill the camera view with it and prop the phone against something.
-4. When the bar completes, the file appears with a preview and a **Save** link — after its SHA-256 check passes.
+1. 在发送端浏览器打开 `Screen-Transfer-Send.html`，选取文件并按需点击「铺满屏幕」。
+2. Windows 上解压接收包，在安装了 Node.js 的电脑上双击 `Start-Windows.cmd`。
+3. 打开「接收」，点击「扫描窗口」，选播放二维码的应用窗口。接收端默认收起画面，可随时展开预览。
+4. 接收端显示当前片校验成功后，在发送端点「下一片」。全部收齐并通过 SHA-256 校验后，点击文件名保存。
 
-To send text instead of a file, flip the sender to **Text snippet** and paste. The receiver is the same page either way.
-
-Nothing decoding? See [Troubleshooting](troubleshooting.md).
-
-## Running it yourself
-
-```bash
-npm install
-npm run dev     # https dev server — accept the self-signed cert warning once
-```
-
-Open `https://localhost:5173/send/` on the sender and the printed `Network` URL (`https://<lan-ip>:5173/receive/`) on the phone. The dev server is https-only because browsers remove the camera API on insecure origins — see [Install & offline](install-and-offline.md) for the details and all the other ways to run it.
+需要只补小组时，参见[发送](sending.md)。

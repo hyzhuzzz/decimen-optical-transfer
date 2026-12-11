@@ -1,19 +1,6 @@
 import type { Plugin } from "vite";
 
-// The header brand, byte-identical to the single line in send/index.html and
-// receive/index.html — the inline SVG is what lets the standalone pages keep
-// the logo with no external reference. A drift here fails the build (below).
-const BRAND_INNER =
-  '<svg class="brand-logo" viewBox="0 0 543 554.1" fill="currentColor" aria-hidden="true">' +
-  '<g transform="translate(-241,789) scale(0.1,-0.1)">' +
-  '<path d="M2410 6513 l0 -1378 103 101 c540 531 1324 986 1984 1153 402 102 850 95 1268 -21 ' +
-  "529 -146 1300 -581 1860 -1050 175 -146 212 -184 199 -205 -37 -63 -502 -432 -754 -600 " +
-  "-969 -644 -1785 -844 -2590 -634 -667 174 -1376 581 -1947 1118 l-123 115 0 -1382 0 -1381 " +
-  "1478 4 c1291 3 1491 5 1588 20 1345 194 2240 1124 2355 2446 17 195 7 620 -19 786 -192 " +
-  '1236 -1030 2069 -2262 2249 -217 32 -411 36 -1772 36 l-1368 0 0 -1377z"/>' +
-  '<path d="M4945 5906 c-300 -68 -532 -287 -611 -577 -25 -89 -25 -289 0 -378 141 -513 724 ' +
-  "-749 1179 -477 405 242 503 778 209 1148 -100 125 -258 229 -417 273 -82 22 -282 29 -360 " +
-  '11z"/></g></svg>Decimen Optical Transfer';
+const BRAND_INNER = '<span class="brand-logo" aria-hidden="true"></span><span>Screen Transfer</span>';
 
 /**
  * A standalone file has no siblings, so links to the other pages are dead ends.
@@ -42,29 +29,11 @@ export function rewriteStandaloneLinks(page: "send" | "receive"): Plugin {
       required: true,
     },
     {
-      from: "Open Receive on the other device.",
-      to: "Open the standalone receiver on the other device.",
-      required: false,
-    },
-    {
-      // …and the catalog key with it, so the runtime translation says the
-      // standalone wording rather than putting the hosted sentence back.
-      from: 'data-i18n="send.footerHint"',
-      to: 'data-i18n="send.footerHintStandalone"',
-      required: false,
-    },
-    {
       // A single file has no siblings to load a favicon from, and leaving the
       // link in would be the one external reference in a page whose whole point
       // is having none.
-      from: '<link rel="icon" href="../decimen_logo.svg" type="image/svg+xml" />',
-      to: "",
-      required: true,
-    },
-    {
-      // Same rule for the home-screen icon: no siblings to load it from.
-      from: '<link rel="apple-touch-icon" href="../apple-touch-icon.png" />',
-      to: "",
+      from: '<link rel="icon" href="../screen-transfer.svg" type="image/svg+xml" />',
+      to: '<link rel="icon" href="data:image/svg+xml,%3Csvg%20xmlns=%22http://www.w3.org/2000/svg%22%20viewBox=%220%200%2032%2032%22%3E%3Crect%20width=%2232%22%20height=%2232%22%20rx=%226%22%20fill=%22%23273043%22/%3E%3Cpath%20fill=%22none%22%20stroke=%22%23e1e7ef%22%20stroke-width=%222%22%20d=%22M7%208h18v12H7zM12%2024h8m-4-4v4%22/%3E%3C/svg%3E" type="image/svg+xml" />',
       required: true,
     },
   ];

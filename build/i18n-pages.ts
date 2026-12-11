@@ -263,13 +263,11 @@ function localizeBuiltPage(
 }
 
 function localeManifest(locale: LocaleInfo, opts: I18nPagesOptions): string {
-  const catalog = CATALOGS[locale.code]!;
   return JSON.stringify(
     {
       ...opts.manifest,
       lang: locale.lang,
       dir: locale.dir,
-      description: catalog.home.metaDescription,
       start_url: `./${locale.code}/`,
       // Scope stays the site root: one service worker serves every tree, and
       // an installed app may follow links across locales.

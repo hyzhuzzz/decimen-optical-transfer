@@ -18,15 +18,22 @@ try {
   let requests = 0;
   page.on("pageerror", (error) => errors.push(error.message));
   await page.route(/^https?:/, (route) => { requests++; return route.abort(); });
-  const sender = pathToFileURL(resolve("dist-standalone/decimen-sender.html")).href;
+  const sender = pathToFileURL(resolve("dist-standalone/Screen-Transfer-Send.html")).href;
   await page.goto(sender, { waitUntil: "networkidle" });
+  assert.equal(await page.locator("#cfg-grid").inputValue(), "6");
+  assert.equal(await page.locator("#cfg-fps").inputValue(), "60");
+  assert.equal(await page.locator("#cfg-bytes").inputValue(), "2953");
+  assert.equal(await page.locator("#lock-segment").isChecked(), true);
+  assert.equal(await page.locator("#mode-picker, #pane-demo, #export-panel").count(), 0);
 
   const input = page.locator("#cfg-file");
   const stage = page.locator("#stage");
   const normalFile = { name: "small.txt", mimeType: "text/plain", buffer: Buffer.from("Decimen smoke test") };
+  await page.locator("#cfg-grid").selectOption({ value: "1" }, { force: true });
   await input.setInputFiles(normalFile);
   await stage.waitFor({ state: "visible" });
   await page.waitForFunction(() => document.querySelector("#qr").width > 16);
+  assert.match(await page.locator("#specs").textContent(), /Sending segment 1\/1/);
   await page.locator("#qr-fullscreen").click();
   await page.waitForFunction(() => document.body.classList.contains("qr-full"));
   const fit = await page.locator("#qr").evaluate((canvas) => ({
@@ -34,6 +41,38 @@ try {
     available: Math.min(innerWidth, innerHeight),
   }));
   assert.ok(Math.min(fit.width, fit.height) >= fit.available * 0.95);
+
+  const frame = await page.locator("#qr").screenshot();
+  const receiver = await context.newPage();
+  receiver.on("pageerror", (error) => errors.push(error.message));
+  await receiver.route(/^https?:/, (route) => { requests++; return route.abort(); });
+  await receiver.addInitScript((base64) => {
+    navigator.mediaDevices.getDisplayMedia = async ({ audio, video }) => {
+      if (audio !== false || video.displaySurface !== "window") throw new Error("Expected silent window sharing");
+      const image = new Image();
+      image.src = `data:image/png;base64,${base64}`;
+      await image.decode();
+      const canvas = document.createElement("canvas");
+      canvas.width = image.width;
+      canvas.height = image.height;
+      const stream = canvas.captureStream(30);
+      const ctx = canvas.getContext("2d");
+      const tick = setInterval(() => {
+        if (stream.getVideoTracks()[0].readyState === "ended") clearInterval(tick);
+        else ctx.drawImage(image, 0, 0);
+      }, 34);
+      return stream;
+    };
+  }, frame.toString("base64"));
+  const receiverPage = pathToFileURL(resolve("dist-standalone/Screen-Transfer-Receive.html")).href;
+  await receiver.goto(receiverPage, { waitUntil: "networkidle" });
+  assert.equal(await receiver.locator("#start, #cfg-camera").count(), 0);
+  await receiver.locator("#start-window").click();
+  const received = receiver.locator('a[download="small.txt"]');
+  await received.waitFor({ state: "visible" });
+  const contents = await received.evaluate(async ({ href }) => (await fetch(href)).text());
+  assert.equal(contents, normalFile.buffer.toString("utf8"));
+  await receiver.close();
 
   const compact = await context.newPage();
   compact.on("pageerror", (error) => errors.push(error.message));
@@ -46,11 +85,9 @@ try {
   await file.truncate(104 * 1024 ** 2);
   await file.write(randomBytes(48 * 1024), 0, 48 * 1024, 6 * 8 * 1024 ** 2);
   await file.close();
-  await compact.locator("#cfg-grid").selectOption("6", { force: true });
   await compact.locator("#cfg-file").setInputFiles(largeFile);
   await compact.waitForFunction(() => document.querySelector("#specs").textContent.includes("Sending segment"));
   await compact.waitForFunction(() => document.querySelector("#qr").width > 16);
-  await compact.locator("#lock-segment").check();
   await compact.locator("#segment-picker").selectOption({ value: "6" });
   await compact.waitForFunction(() => document.querySelector("#specs").textContent.includes("Sending segment 7/13"));
   await compact.locator("#qr-fullscreen").click();
@@ -77,7 +114,7 @@ try {
   assert.equal(await toolbar.getByRole("button", { name: "All", exact: true }).getAttribute("aria-pressed"), "true");
   assert.deepEqual(errors, []);
   assert.equal(requests, 0);
-  console.log("Offline sender generated QR frames for single-stream and segmented files.");
+  console.log("Offline sender used the same segmented workflow for small and large files.");
 } finally {
   await browser.close();
   await rm(largeFile, { force: true });

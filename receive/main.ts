@@ -1,15 +1,4 @@
-// Receiver: camera → WASM QR decode in workers → fountain decoder → file.
-//
-// Field lessons baked in:
-// - iOS treats `frameRate: {ideal: 60}` as a suggestion and delivers 30.
-//   Demand `exact` first (it works at 1280-wide), fall back to `ideal`.
-// - requestVideoFrameCallback chains survive a stopped stream and resume on
-//   the next one — a generation counter prevents zombie capture loops.
-// - Progress must track frames COLLECTED: LT peeling back-loads its solve
-//   cascade, so blocks-solved looks stalled and then teleports to done.
-// - Android Chrome exposes torch / focusMode / frameRate.max through
-//   getCapabilities; iOS Safari exposes none of them. shared/platform.ts owns
-//   the probing, so everything here is capability-gated rather than UA-gated.
+// Shared window → QR decode workers → fountain decoder → verified file.
 
 import { LTDecoder } from "../shared/fountain";
 import {
@@ -47,7 +36,7 @@ import {
 import { NO_SIGNAL_HINT_FRAME_BYTES, NO_SIGNAL_HINT_TX_FPS } from "../shared/send-settings";
 import { statusLine } from "../shared/status-line";
 import { requestScreenWakeLock } from "../shared/wake-lock";
-import { applyAdvancedConstraint, probeCameraCapabilities } from "../shared/platform";
+import { probeCameraCapabilities } from "../shared/platform";
 import { closeOnBackdropClick } from "../shared/dialog";
 import { transferCopy } from "../shared/transfer-copy";
 import { acquireWindow } from "./window-capture";
@@ -56,16 +45,15 @@ import { SegmentedReceiver, type SegmentProgress } from "./segmented";
 import { compactWindow } from "../shared/compact-window";
 
 await initI18n();
-const compact = compactWindow("receive");
+compactWindow("receive");
 let setCoverScanning: ((active: boolean) => void) | undefined;
 if (location.origin === "http://127.0.0.1:4818") {
   void import("./privacy-controls").then(({ wirePrivacyCover }) => {
     setCoverScanning = wirePrivacyCover();
-    setCoverScanning(captureSource === "window");
+    setCoverScanning(stream !== null);
   }).catch(() => undefined);
 }
 
-const startBtn = document.getElementById("start") as HTMLButtonElement;
 const windowBtn = document.getElementById("start-window") as HTMLButtonElement;
 const stopWindowBtn = document.getElementById("stop-window") as HTMLButtonElement;
 const clearSegmentsBtn = document.getElementById("clear-segments") as HTMLButtonElement;
@@ -83,7 +71,7 @@ const compactButton = document.querySelector<HTMLButtonElement>("#open-compact")
 windowBtn.textContent = copy.scanWindow;
 stopWindowBtn.textContent = copy.stopWindow;
 clearSegmentsBtn.textContent = copy.clearSaved;
-windowBtn.hidden = !canScanWindow;
+windowBtn.disabled = !canScanWindow;
 const video = document.getElementById("video") as HTMLVideoElement;
 const preview = document.getElementById("preview")!;
 function setPreviewCollapsed(collapsed: boolean) {
@@ -104,10 +92,8 @@ const result = document.getElementById("result")!;
 const metricsEl = document.getElementById("metrics")!;
 const diagnosticsEl = document.getElementById("diagnostics") as HTMLDetailsElement | null;
 const settingsEl = document.getElementById("settings")!;
-const cfgWidth = document.getElementById("cfg-width") as HTMLSelectElement;
 const cfgCapFps = document.getElementById("cfg-capfps") as HTMLSelectElement;
 const cfgWorkers = document.getElementById("cfg-workers") as HTMLSelectElement;
-const cfgCamera = document.getElementById("cfg-camera") as HTMLSelectElement;
 const cfgAutoShow = document.getElementById("cfg-autoshow") as HTMLInputElement;
 
 /**
@@ -140,7 +126,6 @@ cfgAutoShow.addEventListener("change", () => {
     // survive a reload.
   }
 });
-const cameraActual = document.getElementById("camera-actual")!;
 const noSignalToast = document.getElementById("no-signal")!;
 const noSignalDialog = document.getElementById("no-signal-dialog") as HTMLDialogElement;
 const noSignalTips = document.getElementById("no-signal-tips")!;
@@ -165,8 +150,6 @@ let reportSessionId = 0; // pairs this run with the sender's diagnostics post
 let startTs = 0;
 let captureGen = 0;
 let done = false;
-let settingsWired = false;
-let captureSource: "camera" | "window" | null = null;
 let segmentedReceiver: SegmentedReceiver | undefined;
 let lastSegmentSample: { receiver: SegmentedReceiver; bytes: number; at: number } | undefined;
 let statsTimer: ReturnType<typeof setInterval> | undefined;
@@ -413,8 +396,7 @@ function drawOverlay(now: number) {
   overlayCtx.globalAlpha = 1;
   overlayCtx.shadowBlur = 0;
 }
-startBtn.onclick = () => void start("camera");
-windowBtn.onclick = () => void start("window");
+windowBtn.onclick = () => void start();
 stopWindowBtn.onclick = () => stopWindow();
 clearSegmentsBtn.onclick = async () => {
   clearSegmentsBtn.disabled = true;
@@ -460,6 +442,10 @@ cfgWorkers.value = String(
 );
 
 const { setStatus, showError } = statusLine(stats);
+document.title = copy.receiveTitle;
+document.getElementById("tool-title")!.textContent = copy.receiveFile;
+document.querySelector(".brand > :last-child")!.textContent = copy.appName;
+setStatus(canScanWindow ? copy.windowReady : copy.windowUnavailable);
 
 // The toast asks one question; the answers live in the dialog. The tip list is
 // built here rather than in the HTML so its numbers stay tied to the shared
@@ -467,8 +453,7 @@ const { setStatus, showError } = statusLine(stats);
 for (const line of [
   msg.receive.tipDropFrameBytes(String(NO_SIGNAL_HINT_FRAME_BYTES)),
   msg.receive.tipDropTxFps(String(NO_SIGNAL_HINT_TX_FPS)),
-  msg.receive.tipFillView,
-  msg.receive.tipBrightness,
+  copy.windowTip,
 ]) {
   const item = document.createElement("li");
   item.textContent = line;
@@ -512,11 +497,8 @@ function offerRetry(message: string) {
 }
 
 function showCaptureOptions() {
-  startBtn.disabled = false;
-  startBtn.style.display = "";
-  startBtn.textContent = msg.receive.startCamera;
-  windowBtn.disabled = false;
-  windowBtn.hidden = !canScanWindow;
+  windowBtn.hidden = false;
+  windowBtn.disabled = !canScanWindow;
   stopWindowBtn.hidden = true;
   compactButton.disabled = false;
   void refreshClearSegments();
@@ -527,164 +509,48 @@ function showCaptureOptions() {
 
 async function refreshClearSegments() {
   const saved = await segmentStore?.hasSaved().catch(() => false);
-  clearSegmentsBtn.hidden = !saved || (!done && (stream !== null || startBtn.disabled));
+  clearSegmentsBtn.hidden = !saved || (!done && (stream !== null || windowBtn.disabled));
 }
 
-/**
- * The user's camera pick, or auto. Auto asks for the environment-facing camera
- * and lets the browser choose a lens — a choice some phones get wrong: a
- * Huawei P30 Pro hands over the telephoto (blurry until you back across the
- * room), and some devices hand over the front camera outright. An explicit
- * pick pins the exact device instead.
- */
-function cameraSelection(): MediaTrackConstraints {
-  return cfgCamera.value
-    ? { deviceId: { exact: cfgCamera.value } }
-    : { facingMode: "environment" };
-}
-
-/** getUserMedia with the shared width/fps settings applied. Frame rate is
- *  demanded exactly first — iOS hands back 30 fps after accepting a polite
- *  request for 60 — and the ideal retry takes what the camera can give. */
-async function acquireCamera(selection: MediaTrackConstraints): Promise<MediaStream> {
-  const captureWidth = Number(cfgWidth.value);
-  const captureFps = Number(cfgCapFps.value);
-  const base: MediaTrackConstraints = {
-    ...selection,
-    width: { ideal: captureWidth },
-    height: { ideal: Math.round((captureWidth * 3) / 4) },
-  };
-  try {
-    return await navigator.mediaDevices.getUserMedia({
-      audio: false,
-      video: { ...base, frameRate: { exact: captureFps } },
-    });
-  } catch {
-    return await navigator.mediaDevices.getUserMedia({
-      audio: false,
-      video: { ...base, frameRate: { ideal: captureFps } },
-    });
-  }
-}
-
-/**
- * Fill the camera <select> with the device's actual cameras.
- *
- * Runs after every successful acquisition, not at page load: enumerateDevices
- * returns blank labels until camera permission is granted, and a list reading
- * "camera 1 / camera 2" is exactly the guessing game the picker exists to end.
- * The current pick survives the rebuild; a pick whose device vanished falls
- * back to auto rather than leaving the select pointing at nothing.
- */
-async function populateCameraOptions() {
-  let devices: MediaDeviceInfo[];
-  try {
-    devices = await navigator.mediaDevices.enumerateDevices();
-  } catch {
-    return; // no list, no picker — auto still works
-  }
-  const cameras = devices.filter((d) => d.kind === "videoinput");
-  // A single camera offers no choice: keep the plain auto-only select.
-  if (cameras.length < 2) return;
-  const chosen = cfgCamera.value;
-  cfgCamera.replaceChildren(
-    new Option(msg.receive.cameraAuto, ""),
-    ...cameras.map((d, i) => new Option(d.label || msg.receive.cameraN(i + 1), d.deviceId)),
-  );
-  cfgCamera.value = cameras.some((d) => d.deviceId === chosen) ? chosen : "";
-}
-
-async function start(source: "camera" | "window") {
-  if (done || stream || startBtn.disabled || clearSegmentsBtn.disabled) return;
-  if (source === "camera" ? !navigator.mediaDevices?.getUserMedia : !canScanWindow) {
-    // On insecure origins the API doesn't exist AT ALL — this is the plain-
-    // http-over-LAN case. localhost is exempt; other hosts need https.
-    showError(msg.receive.errSecureContext);
-    return;
-  }
-  // Nothing on the page changes until the camera is actually running: the
-  // error paths below all have to leave a usable Start button behind.
-  startBtn.disabled = true;
+async function start() {
+  if (done || stream || windowBtn.disabled || clearSegmentsBtn.disabled) return;
+  if (!canScanWindow) return;
   windowBtn.disabled = true;
   clearSegmentsBtn.hidden = true;
-  const isWindow = source === "window";
-  if (isWindow) setStatus(copy.choosingWindow);
-  else startBtn.textContent = msg.receive.starting;
+  setStatus(copy.choosingWindow);
   try {
-    stream = isWindow
-      ? await acquireWindow(navigator.mediaDevices, Number(cfgCapFps.value))
-      : await acquireCamera(cameraSelection());
-  } catch (err) {
-    const denied = err instanceof DOMException && err.name === "NotAllowedError";
-    const gone = err instanceof DOMException && err.name === "OverconstrainedError";
-    if (isWindow) {
-      if (denied) {
-        showCaptureOptions();
-        setStatus(msg.receive.statusReady);
-      } else {
-        const reason = err instanceof DOMException && err.name === "WindowSelectionRequired"
-          ? copy.windowRequired
-          : `${copy.windowError} · ${localizeError(err)}`;
-        offerRetry(reason);
-      }
-      return;
+    stream = await acquireWindow(navigator.mediaDevices, Number(cfgCapFps.value));
+  } catch (error) {
+    if (error instanceof DOMException && error.name === "NotAllowedError") {
+      showCaptureOptions();
+      setStatus(copy.windowReady);
+    } else {
+      const reason = error instanceof DOMException && error.name === "WindowSelectionRequired"
+        ? copy.windowRequired
+        : copy.windowError + " · " + localizeError(error);
+      offerRetry(reason);
     }
-    offerRetry(
-      denied
-        ? msg.receive.errPermissionDenied
-        : gone
-          ? msg.receive.errCameraGone
-          : msg.receive.errCamera(err instanceof Error ? err.message : String(err)),
-    );
     return;
   }
 
-  captureSource = source;
-  setCoverScanning?.(isWindow);
+  setCoverScanning?.(true);
   compactButton.disabled = true;
-  startBtn.style.display = "none";
   windowBtn.hidden = true;
-  stopWindowBtn.hidden = !isWindow;
-  for (const control of [cfgCamera, cfgWidth, cfgCapFps]) {
-    control.closest("label")!.hidden = isWindow;
-  }
-  cameraActual.hidden = isWindow;
-  // "": back to the stylesheet's flex — the zone centers the camera box.
+  stopWindowBtn.hidden = false;
+  cfgCapFps.disabled = true;
   preview.style.display = "";
-  setPreviewCollapsed(compact);
-  previewToggle.hidden = !compact;
+  setPreviewCollapsed(true);
+  previewToggle.hidden = false;
   metricsEl.style.display = "grid";
   if (diagnosticsEl) diagnosticsEl.style.display = "block";
   const currentStream = stream;
   video.srcObject = currentStream;
-  if (isWindow) {
-    currentStream.getVideoTracks()[0]?.addEventListener("ended", stopWindow, { once: true });
-  }
+  currentStream.getVideoTracks()[0]?.addEventListener("ended", stopWindow, { once: true });
   await video.play().catch(() => undefined);
   if (stream !== currentStream) return;
   syncPreviewAspect();
-  const settings = stream.getVideoTracks()[0]?.getSettings();
-  setStatus(
-    isWindow ? copy.windowSearching :
-      msg.receive.cameraSearching(`${settings?.width}×${settings?.height}@${settings?.frameRate}`),
-  );
-
+  setStatus(copy.windowSearching);
   pool.resize(Number(cfgWorkers.value));
-  if (!isWindow) {
-    reportCameraSettings();
-    void applyCameraExtras();
-    void populateCameraOptions();
-  }
-  if (!settingsWired) {
-    settingsWired = true;
-    for (const el of [cfgWidth, cfgCapFps, cfgWorkers]) {
-      el.addEventListener("change", () => void applyReceiveSettings());
-    }
-    // The camera pick is the one setting a live track cannot applyConstraints
-    // its way into — switching lenses means a fresh getUserMedia.
-    cfgCamera.addEventListener("change", () => void switchCamera());
-  }
-
   noSignal.cameraStarted(performance.now());
   cameraStartedTs = performance.now();
   captureGen++;
@@ -697,7 +563,7 @@ function stopCapture() {
   captureGen++;
   const previousStream = stream;
   stream = null;
-  captureSource = null;
+  cfgCapFps.disabled = false;
   setCoverScanning?.(false);
   previewToggle.hidden = true;
   previousStream?.getTracks().forEach((track) => track.stop());
@@ -711,124 +577,15 @@ function stopCapture() {
 }
 
 function stopWindow() {
-  if (done || captureSource !== "window") return;
+  if (done || !stream) return;
   stopCapture();
   showCaptureOptions();
   setStatus(copy.windowStopped);
 }
 
-/** Report what the camera actually negotiated — iOS in particular will happily
- *  hand back 30 fps after accepting a request for 60. */
-function reportCameraSettings() {
-  const track = stream?.getVideoTracks()[0];
-  if (!track) return;
-  const s = track.getSettings();
-  const askedFps = Number(cfgCapFps.value);
-  const gotFps = Math.round(s.frameRate ?? 0);
-  cameraActual.textContent = msg.receive.cameraActual(
-    `${s.width}×${s.height}`,
-    String(gotFps),
-    gotFps && gotFps !== askedFps ? String(askedFps) : null,
-    pool.size,
-  );
-}
-
-/** Use what this camera can actually do, probed rather than UA-sniffed.
- *  Continuous autofocus is applied silently — a lens hunting between frames is
- *  the top decode killer, and a camera that refuses is left as it was. Frame
- *  rates the current mode can't reach are grayed out. */
-async function applyCameraExtras() {
-  const track = stream?.getVideoTracks()[0];
-  if (!track) return;
-  const caps = probeCameraCapabilities(track);
-  if (caps.continuousFocus) {
-    await applyAdvancedConstraint(track, { focusMode: "continuous" });
-  }
-  // Unconditional loops, not gated on the cap existing: with a camera picker
-  // these limits change within a session (a telephoto's ceiling is not the
-  // wide lens's), and a gray-out left over from the last lens would misreport
-  // this one.
-  for (const option of Array.from(cfgCapFps.options)) {
-    option.disabled = caps.maxFrameRate ? Number(option.value) > caps.maxFrameRate : false;
-  }
-  for (const option of Array.from(cfgWidth.options)) {
-    option.disabled = caps.maxWidth ? Number(option.value) > caps.maxWidth : false;
-  }
-}
-
-/**
- * Reacquire the camera for a new pick from the settings select.
- *
- * The current track is stopped FIRST: phones will not open a second camera
- * while one is live, so the old one has to die before the new request — which
- * is also why failure needs an explicit fallback instead of just keeping the
- * stream we had. Decode state is untouched throughout; frames simply pause
- * until the new camera delivers (requestVideoFrameCallback rides the video
- * element, not the stream, so the capture loop survives the swap).
- */
-async function switchCamera() {
-  if (done || !stream || captureSource !== "camera") return;
-  cfgCamera.disabled = true; // one switch at a time
-  const previous = stream.getVideoTracks()[0]?.getSettings().deviceId;
-  for (const track of stream.getTracks()) track.stop();
-  let refused = false;
-  try {
-    stream = await acquireCamera(cameraSelection());
-  } catch {
-    try {
-      // Any camera beats a dead receiver: back to the one that was running,
-      // or auto if even its id is gone.
-      stream = await acquireCamera(
-        previous ? { deviceId: { exact: previous } } : { facingMode: "environment" },
-      );
-      refused = true;
-    } catch {
-      // Both attempts failed — the hardware is wedged or was unplugged. Put
-      // the Start button back; decode state survives for a resumed session.
-      stopCapture();
-      cfgCamera.disabled = false;
-      offerRetry(msg.receive.errRestartFailed);
-      return;
-    }
-  }
-  cfgCamera.disabled = false;
-  video.srcObject = stream;
-  await video.play().catch(() => undefined);
-  syncPreviewAspect();
-  reportCameraSettings();
-  void applyCameraExtras();
-  await populateCameraOptions();
-  if (refused) {
-    // After reportCameraSettings wrote its normal line — the refusal is the
-    // more useful thing for the status line to say.
-    cameraActual.textContent = msg.receive.cameraRefusedKeptPrevious;
-    cfgCamera.value =
-      previous && Array.from(cfgCamera.options).some((o) => o.value === previous) ? previous : "";
-  }
-}
-
-async function applyReceiveSettings() {
-  // finish() has already torn the pool down — don't resurrect it.
-  if (done) return;
-  pool.resize(Number(cfgWorkers.value));
-  if (captureSource !== "camera") return;
-  const track = stream?.getVideoTracks()[0];
-  if (!track) return;
-  const width = Number(cfgWidth.value);
-  try {
-    await track.applyConstraints({
-      width: { ideal: width },
-      height: { ideal: Math.round((width * 3) / 4) },
-      frameRate: { ideal: Number(cfgCapFps.value) },
-    });
-  } catch {
-    // Some devices (notably iOS) refuse a live reconfigure. Keep the stream we
-    // have rather than tearing down a transfer in progress.
-    cameraActual.textContent = msg.receive.errLiveChangeRefused;
-    return;
-  }
-  reportCameraSettings();
-}
+cfgWorkers.addEventListener("change", () => {
+  if (stream && !done) pool.resize(Number(cfgWorkers.value));
+});
 
 type VideoRVFC = HTMLVideoElement & { requestVideoFrameCallback?: (cb: () => void) => number };
 
@@ -1226,7 +983,7 @@ async function finish(container: Uint8Array, hashOk: boolean, seconds: number) {
         },
         workers: pool.size,
         requested: {
-          width: Number(cfgWidth.value),
+          width: video.videoWidth,
           fps: Number(cfgCapFps.value),
           workers: Number(cfgWorkers.value),
         },
@@ -1638,7 +1395,7 @@ function updateStats() {
   const perSecond = (a: number[]) => a.length / (STATS_WINDOW_MS / 1000);
   metric("m-cap").textContent = perSecond(captureTimes).toFixed(0);
   metric("m-dec").textContent = perSecond(decodeTimes).toFixed(1);
-  if (captureSource === "camera" && noSignal.tick(now)) showNoSignalHint();
+  if (stream && noSignal.tick(now)) showNoSignalHint();
   const segmented = segmentedReceiver?.snapshot();
   if (segmented && segmentedReceiver) {
     showSegmentProgress(segmented);

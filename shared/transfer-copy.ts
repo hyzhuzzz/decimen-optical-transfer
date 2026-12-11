@@ -1,4 +1,12 @@
 const chinese = {
+  appName: "屏幕传输",
+  sendTitle: "屏幕传输 · 发送",
+  receiveTitle: "屏幕传输 · 接收",
+  sendFile: "发送文件",
+  receiveFile: "接收文件",
+  windowReady: "选择播放二维码的窗口开始接收",
+  windowTip: "把发送端铺满窗口，保持二维码完整可见。",
+  windowUnavailable: "请在 Windows 的 Edge 或 Chrome 中从本机启动地址打开接收页。",
   scanWindow: "扫描窗口",
   stopWindow: "停止扫描",
   choosingWindow: "请选择播放二维码的窗口",
@@ -36,6 +44,14 @@ const chinese = {
 };
 
 const english: typeof chinese = {
+  appName: "Screen Transfer",
+  sendTitle: "Screen Transfer · Send",
+  receiveTitle: "Screen Transfer · Receive",
+  sendFile: "Send file",
+  receiveFile: "Receive file",
+  windowReady: "Choose the window showing the QR codes to begin",
+  windowTip: "Fill the sender window and keep every QR code visible.",
+  windowUnavailable: "Open the local receiver in Edge or Chrome on Windows.",
   scanWindow: "Scan window",
   stopWindow: "Stop scanning",
   choosingWindow: "Choose the window showing the QR codes",

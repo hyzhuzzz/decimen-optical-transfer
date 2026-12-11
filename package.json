@@ -6,19 +6,16 @@
   "engines": {
     "node": ">=24"
   },
-  "description": "Offline file and text transfer using fountain-coded animated QR codes — screen to camera, no network.",
+  "description": "Offline file transfer using fountain-coded QR codes and shared-window capture.",
   "type": "module",
   "scripts": {
     "dev": "vite",
     "serve": "npm run build && vite preview",
-    "demo": "vite --mode demo",
     "diagnostics": "vite --mode diagnostics",
-    "benchmark": "vite --mode benchmark",
     "build": "tsc && tsc -p tsconfig.node.json && vite build",
     "build:standalone": "node -e \"require('node:fs').rmSync('dist-standalone',{recursive:true,force:true})\" && tsc && vite build --mode standalone-send && vite build --mode standalone-receive",
     "build:all": "npm run build && npm run build:standalone",
     "preview": "vite preview",
-    "icons": "node --import tsx build/make-icons.ts",
     "benchmark:promote": "node --import tsx build/benchmarks.ts promote",
     "benchmark:readme": "node --import tsx build/benchmarks.ts readme",
     "test": "node --import tsx --test tests/*.test.ts"

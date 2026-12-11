@@ -1,7 +1,9 @@
-// Home page script: init the locale layer, then wire the share dialog.
 import { initI18n } from "../shared/i18n";
-import { wireShareDialog } from "../shared/share-dialog";
+import { transferCopy } from "../shared/transfer-copy";
 
 await initI18n();
 
-document.getElementById("share-open")!.addEventListener("click", wireShareDialog());
+const { appName } = transferCopy();
+document.title = appName;
+document.getElementById("app-title")!.textContent = appName;
+document.querySelector(".brand > :last-child")!.textContent = appName;

@@ -4,18 +4,13 @@ import { groupPlayback, lockedSegmentSequence, lockedSegmentSweepLength, segment
 import { LTDecoder, LTEncoder, cycleLength } from "../shared/fountain";
 import { segmentGroupProgress, segmentGroupRanges } from "../shared/segments";
 
-test("a personal-size transfer plays fewer initial frames and reserves a full retry", () => {
-  const size = 314_572_800;
-  assert.deepEqual(segmentFrameRange(size, 3000, 60, 4, 0), { first: 0, end: 6000 });
-  assert.deepEqual(segmentFrameRange(size, 3000, 60, 4, 1), { first: 12000, end: 24000 });
-});
-
-test("larger transfers keep both fountain cycles in the first pass", () => {
-  assert.deepEqual(segmentFrameRange(314_572_801, 3000, 60, 4, 0), { first: 0, end: 12000 });
+test("each automatic pass uses the same schedule with fresh repair frames", () => {
+  assert.deepEqual(segmentFrameRange(3000, 60, 4, 0), { first: 0, end: 6000 });
+  assert.deepEqual(segmentFrameRange(3000, 60, 4, 1), { first: 6000, end: 12000 });
 });
 
 test("a heavily compressed segment still stays on screen for at least one second", () => {
-  assert.deepEqual(segmentFrameRange(314_572_800, 2, 30, 2, 0), { first: 0, end: 60 });
+  assert.deepEqual(segmentFrameRange(2, 30, 2, 0), { first: 0, end: 60 });
 });
 
 test("sampling every other frame can see both halves of the payload across sweeps", () => {
