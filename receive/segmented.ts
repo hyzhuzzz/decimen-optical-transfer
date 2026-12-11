@@ -10,9 +10,34 @@ interface Transfer {
   count: number;
   saved: Set<number>;
   saving: Set<number>;
-  decoders: Map<number, { key: string; decoder: LTDecoder }>;
+  decoders: Map<number, ActiveSegment>;
+  checkpoints: Map<number, Checkpoint>;
+  usefulFrames: number;
+  usefulBytes: number;
   ready: boolean;
   finishing: boolean;
+}
+
+interface ActiveSegment {
+  key: string;
+  decoder: LTDecoder;
+  queued?: { header: FrameHeader; block: Uint8Array }[];
+}
+
+interface Checkpoint {
+  key: string;
+  blocks: number;
+  totalBlocks: number;
+  write?: Promise<void>;
+}
+
+export interface SegmentProgress {
+  saved: number;
+  total: number;
+  recoveredBytes: number;
+  fileSize: number;
+  usefulFrames: number;
+  usefulBytes: number;
 }
 
 interface ReceiveEvents {
@@ -34,6 +59,7 @@ export class SegmentedReceiver {
       const transfer: Transfer = {
         digest, size: segment.fileSize, count: segmentCount(segment.fileSize),
         saved: new Set(), saving: new Set(), decoders: new Map(),
+        checkpoints: new Map(), usefulFrames: 0, usefulBytes: 0,
         ready: false, finishing: false,
       };
       this.transfer = transfer;
@@ -48,28 +74,125 @@ export class SegmentedReceiver {
     let entry = transfer.decoders.get(index);
     if (entry?.key !== key) {
       entry = { key, decoder: new LTDecoder(header.k, header.blockLen, header.sessionId, header.totalLen) };
+      const checkpoint = transfer.checkpoints.get(index);
+      if (checkpoint?.key === key) {
+        entry.queued = [];
+        void this.loadCheckpoint(transfer, index, entry, checkpoint);
+      } else if (checkpoint) {
+        transfer.checkpoints.delete(index);
+      }
     }
     transfer.decoders.delete(index);
     transfer.decoders.set(index, entry);
-    // Keep the current and previous segment for staggered grids and late
-    // workers, while bounding RAM independently of the original file size.
     if (transfer.decoders.size > 2) {
-      transfer.decoders.delete(transfer.decoders.keys().next().value!);
+      const [oldIndex, oldEntry] = transfer.decoders.entries().next().value!;
+      transfer.decoders.delete(oldIndex);
+      this.checkpoint(transfer, oldIndex, oldEntry);
     }
+    if (entry.queued) {
+      // Frames arriving during IndexedDB readback must not be lost, and this
+      // queue remains bounded even if storage stalls.
+      if (entry.queued.length < 128) entry.queued.push({ header, block: block.slice() });
+      return;
+    }
+    this.add(transfer, index, entry, header, block);
+  }
+
+  snapshot(): SegmentProgress | undefined {
+    const transfer = this.transfer;
+    if (!transfer?.ready) return;
+    let recoveredBytes = 0;
+    for (let index = 0; index < transfer.count; index++) {
+      const size = segmentLength(transfer.size, index);
+      if (transfer.saved.has(index) || transfer.saving.has(index)) {
+        recoveredBytes += size;
+        continue;
+      }
+      const entry = transfer.decoders.get(index);
+      const cached = transfer.checkpoints.get(index);
+      if (entry && !entry.queued) {
+        recoveredBytes += size * entry.decoder.solvedCount / entry.decoder.k;
+      } else if (cached) {
+        recoveredBytes += size * cached.blocks / cached.totalBlocks;
+      }
+    }
+    return {
+      saved: transfer.saved.size, total: transfer.count, recoveredBytes, fileSize: transfer.size,
+      usefulFrames: transfer.usefulFrames, usefulBytes: transfer.usefulBytes,
+    };
+  }
+
+  private add(transfer: Transfer, index: number, entry: ActiveSegment, header: FrameHeader, block: Uint8Array) {
+    if (transfer.saving.has(index)) return;
+    const useful = entry.decoder.framesNew - entry.decoder.framesRedundant;
     entry.decoder.addFrame(header.seq, block);
+    if (entry.decoder.framesNew - entry.decoder.framesRedundant > useful) {
+      transfer.usefulFrames++;
+      transfer.usefulBytes += header.blockLen;
+    }
     if (entry.decoder.isComplete) {
       transfer.decoders.delete(index);
       transfer.saving.add(index);
-      void this.save(transfer, segment, entry.decoder.assemble()!, header.payloadFnv);
+      void this.save(transfer, header.segment!, entry.decoder.assemble()!, header.payloadFnv);
+    }
+  }
+
+  private checkpoint(transfer: Transfer, index: number, entry: ActiveSegment) {
+    if (entry.queued || entry.decoder.solvedCount === 0) return;
+    const indices: number[] = [];
+    const parts: BlobPart[] = [];
+    for (const [position, data] of entry.decoder.solvedBlocks()) {
+      indices.push(position);
+      parts.push(data as BlobPart);
+    }
+    const { key, decoder } = entry;
+    const cached: Checkpoint = { key, blocks: indices.length, totalBlocks: decoder.k };
+    transfer.checkpoints.set(index, cached);
+    cached.write = this.store.putPartial({
+      digest: transfer.digest, index, key, indices: Uint16Array.from(indices),
+      totalBlocks: decoder.k, data: new Blob(parts),
+    }).catch((error) => this.fail(transfer, error));
+  }
+
+  private async loadCheckpoint(transfer: Transfer, index: number, entry: ActiveSegment, cached: Checkpoint) {
+    try {
+      await cached.write;
+      const record = await this.store.readPartial(transfer.digest, index);
+      if (record?.key === entry.key && record.totalBlocks === entry.decoder.k &&
+          record.data.size === record.indices.length * entry.decoder.blockLen) {
+        const bytes = new Uint8Array(await record.data.arrayBuffer());
+        if (transfer.decoders.get(index) !== entry || transfer !== this.transfer) return;
+        const size = entry.decoder.blockLen;
+        for (const [offset, position] of record.indices.entries()) {
+          if (position < entry.decoder.k) entry.decoder.addFrame(position, bytes.subarray(offset * size, (offset + 1) * size));
+        }
+      }
+      if (transfer.decoders.get(index) !== entry || transfer !== this.transfer) return;
+      const frames = entry.queued!;
+      entry.queued = undefined;
+      for (const { header, block } of frames) this.add(transfer, index, entry, header, block);
+    } catch (error) {
+      this.fail(transfer, error);
     }
   }
 
   private async restore(transfer: Transfer): Promise<void> {
     try {
-      for (const record of await this.store.read(transfer.digest)) {
+      const [saved, partials] = await Promise.all([
+        this.store.read(transfer.digest), this.store.readPartials(transfer.digest),
+      ]);
+      for (const record of saved) {
         if (record.fileSize === transfer.size && record.index >= 0 && record.index < transfer.count &&
             record.data.size === segmentLength(transfer.size, record.index)) {
           transfer.saved.add(record.index);
+        }
+      }
+      for (const partial of partials) {
+        if (partial.index >= 0 && partial.index < transfer.count && !transfer.saved.has(partial.index) &&
+            partial.totalBlocks > partial.indices.length && partial.indices.length > 0) {
+          transfer.checkpoints.set(partial.index, {
+            key: partial.key, blocks: partial.indices.length, totalBlocks: partial.totalBlocks,
+          });
         }
       }
       if (transfer !== this.transfer) return;
@@ -82,10 +205,17 @@ export class SegmentedReceiver {
 
   private async save(transfer: Transfer, segment: Segment, payload: Uint8Array, checksum: number): Promise<void> {
     try {
-      if (fnv1a(payload) !== checksum) return;
+      transfer.checkpoints.delete(segment.index);
+      if (fnv1a(payload) !== checksum) {
+        await this.store.discardPartial(transfer.digest, segment.index);
+        return;
+      }
       const size = segmentLength(segment.fileSize, segment.index);
       const file = await unpackFile(payload, size);
-      if (file.bytes.length !== size || !await verifyFile(file)) return;
+      if (file.bytes.length !== size || !await verifyFile(file)) {
+        await this.store.discardPartial(transfer.digest, segment.index);
+        return;
+      }
       const saved: SavedSegment = {
         digest: transfer.digest, fileSize: transfer.size, index: segment.index,
         name: file.name, type: file.type, data: new Blob([file.bytes as BlobPart]),

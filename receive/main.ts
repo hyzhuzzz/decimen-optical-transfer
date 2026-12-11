@@ -52,7 +52,7 @@ import { closeOnBackdropClick } from "../shared/dialog";
 import { transferCopy } from "../shared/transfer-copy";
 import { acquireWindow } from "./window-capture";
 import { SegmentStore } from "./segment-store";
-import { SegmentedReceiver } from "./segmented";
+import { SegmentedReceiver, type SegmentProgress } from "./segmented";
 import { compactWindow } from "../shared/compact-window";
 
 await initI18n();
@@ -162,6 +162,7 @@ let done = false;
 let settingsWired = false;
 let captureSource: "camera" | "window" | null = null;
 let segmentedReceiver: SegmentedReceiver | undefined;
+let lastSegmentSample: { receiver: SegmentedReceiver; bytes: number; at: number } | undefined;
 let statsTimer: ReturnType<typeof setInterval> | undefined;
 
 const noSignal = new NoSignalHintTimer(NO_SIGNAL_FIRST_MS, NO_SIGNAL_DISMISSED_MS);
@@ -1056,7 +1057,10 @@ function onDecoded(bytes: Uint8Array, box?: SymbolBox, info?: SymbolInfo) {
       return;
     }
     segmentedReceiver ??= new SegmentedReceiver(segmentStore, {
-      progress: showSegmentProgress,
+      progress: () => {
+        const status = segmentedReceiver?.snapshot();
+        if (status) showSegmentProgress(status);
+      },
       complete: showSegmentedFile,
       error: (error) => {
         stopCapture();
@@ -1325,15 +1329,15 @@ function finishCapture() {
   void refreshClearSegments();
 }
 
-function showSegmentProgress(saved: number, total: number) {
+function showSegmentProgress({ saved, total, recoveredBytes, fileSize, usefulFrames }: SegmentProgress) {
   if (done) return;
-  const percent = Math.min(99, Math.floor(saved * 100 / total));
+  const percent = Math.min(99.9, recoveredBytes * 100 / fileSize);
   progressEl.style.display = "block";
   progressStatus.style.display = "flex";
   bar.style.width = `${percent}%`;
   progressEl.setAttribute("aria-valuenow", String(percent));
-  progressLabel.textContent = copy.receiving(fmtInt(percent), fmtInt(saved), fmtInt(total));
-  etaLabel.textContent = saved === total ? copy.verifying : "";
+  progressLabel.textContent = copy.receiving(fmtNumber(percent, 1, 1), fmtInt(saved), fmtInt(total));
+  etaLabel.textContent = saved === total ? copy.verifying : copy.recovered(fmtInt(usefulFrames));
 }
 
 function showSegmentedFile(file: Blob, name: string) {
@@ -1600,6 +1604,19 @@ function updateStats() {
   metric("m-cap").textContent = perSecond(captureTimes).toFixed(0);
   metric("m-dec").textContent = perSecond(decodeTimes).toFixed(1);
   if (captureSource === "camera" && noSignal.tick(now)) showNoSignalHint();
+  const segmented = segmentedReceiver?.snapshot();
+  if (segmented && segmentedReceiver) {
+    showSegmentProgress(segmented);
+    metric("m-frames").textContent = fmtInt(segmented.usefulFrames);
+    metric("m-payload").textContent = fmtInt(Math.round(segmented.recoveredBytes / 1024)) + " " + msg.units.kilobytes;
+    if (lastSegmentSample?.receiver === segmentedReceiver && segmented.usefulBytes >= lastSegmentSample.bytes) {
+      const rate = (segmented.usefulBytes - lastSegmentSample.bytes) / Math.max(1, now - lastSegmentSample.at);
+      metric("m-rate").textContent = msg.units.kbPerSecond(fmtNumber(rate * 1000 / 1024, 1, 1));
+    }
+    lastSegmentSample = { receiver: segmentedReceiver, bytes: segmented.usefulBytes, at: now };
+    return;
+  }
+  lastSegmentSample = undefined;
   if (!decoder) return;
   const elapsed = (now - startTs) / 1000;
   // Diagnostics accounting, gated on a running transfer so camera-pointing

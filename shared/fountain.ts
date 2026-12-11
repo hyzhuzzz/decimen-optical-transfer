@@ -320,4 +320,10 @@ export class LTDecoder {
     }
     return out;
   }
+
+  *solvedBlocks(): IterableIterator<readonly [number, Uint8Array]> {
+    for (const [index, words] of this.solved.entries()) {
+      if (words) yield [index, new Uint8Array(words.buffer, 0, this.blockLen)];
+    }
+  }
 }

@@ -128,3 +128,50 @@ test('a restarted receiver finishes the original file after receiving only the m
   assert.equal(file.size, fileSize);
   assert.deepEqual(new Uint8Array(await file.slice(-4).arrayBuffer()), parts[1]);
 });
+
+test('partial progress survives a lossy carousel with more than two slices', { timeout: 8000 }, async () => {
+  const parts = [new Uint8Array(8_388_608).fill(7), new Uint8Array(8_388_608).fill(19), new Uint8Array(8_388_608).fill(37)];
+  const digest = new Uint8Array(createHash('sha256').update(parts[0]!).update(parts[1]!).update(parts[2]!).digest());
+  const fileSize = 25_165_824;
+  const store = new SegmentStore(new IDBFactory());
+  const frames = await Promise.all(parts.map(async (part, index) => {
+    const { container } = await packFile('lossy.bin', 'application/octet-stream', part);
+    const encoder = new LTEncoder(container, 441, index + 1);
+    const header: FrameHeader = {
+      seq: 0, k: encoder.k, blockLen: 441, sessionId: index + 1, flags: 0,
+      totalLen: container.length, payloadFnv: fnv1a(container), segment: { digest, fileSize, index },
+    };
+    return { header, encoder };
+  }));
+  let announceRestored!: () => void;
+  const restored = new Promise<void>((resolve) => { announceRestored = resolve; });
+  let complete!: (file: Blob) => void;
+  let failure!: (error: unknown) => void;
+  const output = new Promise<Blob>((resolve, reject) => { complete = resolve; failure = reject; });
+  const receiver = new SegmentedReceiver(store, {
+    progress(_saved, _total, fromDisk) { if (fromDisk) announceRestored(); },
+    complete, error: failure,
+  });
+  receiver.accept(frames[0]!.header, frames[0]!.encoder.encode(0));
+  await restored;
+  const finishPart = (index: number, pass: number) => {
+    const { header, encoder } = frames[index]!;
+    for (let i = pass; i < encoder.k; i += 2) {
+      const seq = pass * cycleLength(encoder.k) + i;
+      receiver.accept({ ...header, seq }, encoder.encode(seq));
+    }
+  };
+  for (let index = 0; index < 3; index++) finishPart(index, 0);
+  assert.equal(receiver.snapshot()?.saved, 0);
+  assert.ok(receiver.snapshot()!.recoveredBytes > fileSize / 3);
+
+  for (let index = 0; index < 3; index++) {
+    finishPart(index, 1);
+    const until = Date.now() + 1000;
+    while ((receiver.snapshot()?.saved ?? 0) < index + 1 && Date.now() < until) {
+      await new Promise((resolve) => setTimeout(resolve, 10));
+    }
+    assert.equal(receiver.snapshot()?.saved, index + 1);
+  }
+  assert.equal(await hashBlob(await output), Buffer.from(digest).toString('hex'));
+});

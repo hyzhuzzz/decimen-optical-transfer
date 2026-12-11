@@ -42,7 +42,7 @@ import {
 } from "../shared/frame-capacity";
 import { hexToBytes } from "@noble/hashes/utils.js";
 import { LTEncoder } from "../shared/fountain";
-import { segmentFrameRange } from "./segment-carousel";
+import { segmentFrameRange, segmentSequence } from "./segment-carousel";
 import {
   MAX_TRANSFER_FILE_BYTES,
   MAX_TRANSFER_FILE_LABEL,
@@ -83,6 +83,8 @@ const BENCHMARK = import.meta.env.VITE_BENCHMARK === "1";
 
 const canvas = document.getElementById("qr") as HTMLCanvasElement;
 const stage = document.getElementById("stage") as HTMLDivElement;
+const fillScreen = document.querySelector<HTMLButtonElement>("#qr-fullscreen")!;
+fillScreen.textContent = transferCopy().qrFullscreen;
 const specs = document.getElementById("specs")!;
 const cfgFile = document.getElementById("cfg-file") as HTMLInputElement;
 const filePickerLabel = document.getElementById("file-picker-label")!;
@@ -154,6 +156,7 @@ const setStatus = specsLine.setStatus;
 function showError(message: string): void {
   setStageFullscreen(false);
   stage.hidden = true;
+  fillScreen.hidden = true;
   showStreamPanels(false);
   specsLine.showError(message);
 }
@@ -292,6 +295,7 @@ function stopTransfer(): void {
   selectedFile = null;
   setStageFullscreen(false);
   stage.hidden = true;
+  fillScreen.hidden = true;
   showStreamPanels(false);
   cfgFile.value = "";
   updateFilePicker();
@@ -311,14 +315,28 @@ function setStageFullscreen(on: boolean): void {
   if (on === document.body.classList.contains("qr-full")) return;
   if (on) scrollBeforeFullscreen = window.scrollY;
   document.body.classList.toggle("qr-full", on);
+  if (!on && document.fullscreenElement === document.documentElement) {
+    void document.exitFullscreen().catch(() => undefined);
+  }
   resizeDisplay?.();
   // Entering: the stage IS the page now, start at its top. Leaving: put the
   // user back on the exact spot they expanded from.
   window.scrollTo(0, on ? 0 : scrollBeforeFullscreen);
 }
 
+function enterFullStage() {
+  setStageFullscreen(true);
+  void document.documentElement.requestFullscreen?.().catch(() => undefined);
+}
+
+fillScreen.onclick = enterFullStage;
 stage.addEventListener("click", () => {
-  setStageFullscreen(!document.body.classList.contains("qr-full"));
+  if (document.body.classList.contains("qr-full")) setStageFullscreen(false);
+  else enterFullStage();
+});
+document.addEventListener("fullscreenchange", () => {
+  if (!document.fullscreenElement) setStageFullscreen(false);
+  else if (!document.body.classList.contains("qr-full")) void document.exitFullscreen().catch(() => undefined);
 });
 window.addEventListener("keydown", (event) => {
   if (event.key === "Escape") setStageFullscreen(false);
@@ -332,6 +350,7 @@ function applyMode(): void {
   selectedFile = null;
   setStageFullscreen(false);
   stage.hidden = true;
+  fillScreen.hidden = true;
   showStreamPanels(false);
 
   if (DEMO || BENCHMARK) {
@@ -376,6 +395,7 @@ async function startSelection(
   if (activeExport) activeExport.cancelled = true;
   selectedFile = null;
   stage.hidden = true;
+  fillScreen.hidden = true;
   showStreamPanels(false);
   setStatus(status);
   try {
@@ -529,7 +549,9 @@ async function startStream(revealStage = false, segmentIndex = 0, round = 0) {
   // an ordinary frame, so the receiver's fountain needs no notion of "layout".
   // Cells flip on staggered phases rather than all at once — see tick().
   const gridCodes = Number(cfgGrid.value) || 1;
-  const { cols: gridCols, rows: gridRows } = gridDims(gridCodes);
+  const baseGrid = gridDims(gridCodes);
+  let gridCols = baseGrid.cols;
+  let gridRows = baseGrid.rows;
   const displayPx = Number(cfgSize.value);
 
   const sessionId = segment
@@ -581,15 +603,21 @@ async function startStream(revealStage = false, segmentIndex = 0, round = 0) {
   const range = segment ? segmentFrameRange(fileSize, encoder.k, txFps, gridCodes, round) : undefined;
   let nextSeq = range?.first ?? 0;
   stage.hidden = false;
+  fillScreen.hidden = false;
 
   const sizeCanvas = () => {
     const dpr = window.devicePixelRatio || 1;
     const cell = modules + 2 * MARGIN;
+    const inFullStage = document.body.classList.contains("qr-full");
+    const rotated = inFullStage && Math.min(innerWidth / baseGrid.rows, innerHeight / baseGrid.cols)
+      > Math.min(innerWidth / baseGrid.cols, innerHeight / baseGrid.rows);
+    gridCols = rotated ? baseGrid.rows : baseGrid.cols;
+    gridRows = rotated ? baseGrid.cols : baseGrid.rows;
     const totalW = cell * gridCols;
     const totalH = cell * gridRows;
     let budgetW: number;
     let budgetH: number;
-    if (document.body.classList.contains("qr-full")) {
+    if (inFullStage) {
       // Tap-to-fullscreen: the whole viewport. The display-size slider and
       // page chrome are deliberately ignored — the point of the mode is "as
       // big as this device goes" — and a non-square grid gets both edges,
@@ -643,8 +671,9 @@ async function startStream(revealStage = false, segmentIndex = 0, round = 0) {
   };
 
   const makeCode = (): FrameQr => {
-    const bytes = packFrame({ ...header, seq: nextSeq }, encoder.encode(nextSeq));
-    nextSeq++;
+    const position = nextSeq++;
+    const seq = segment ? segmentSequence(encoder.k, position) : position;
+    const bytes = packFrame({ ...header, seq }, encoder.encode(seq));
     // Pinned mask and version locking live in qr-frame.ts, shared with the
     // animation exporter so the two paths cannot drift apart.
     return createFrameQr(bytes, ecc, version);

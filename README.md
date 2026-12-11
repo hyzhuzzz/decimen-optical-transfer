@@ -15,7 +15,9 @@
 - **超过 64 MiB 至 300 MiB**自动分片，首轮缩短每片的播放时间，后续用较长的轮播补收缺片。
 - **超过 300 MiB 至 2 GiB**同样自动分片，首轮也保留完整的重传冗余。实际耗时取决于压缩效果和扫码速率。
 
-每片使用现有喷泉码。接收端会将校验通过的分片保存到当前浏览器，重开同一接收页后可补收缺片。整文件通过 SHA‑256 校验后即可保存。大文件传输请在两端使用本版本。
+每片使用喷泉码。接收端显示片内解码进度，将校验通过的分片和轮播时暂未收齐的已解码数据保存到当前浏览器。重开同一接收页可从已保存的数据继续补收。整文件通过 SHA‑256 校验后即可保存。大文件传输请在两端使用本版本。
+
+选好文件后，点「铺满屏幕」或点击二维码进入全屏，按 Esc 退出。发送端会按屏幕比例排布二维码，保留扫码所需的白边。六码模式在同一画面发送当前分片的六个数据帧，接收端扫到任意一个都可以用于解码。实际吞吐取决于每秒扫到的有效帧数。
 
 ### 遮挡窗与紧凑窗口
 
@@ -58,7 +60,7 @@ a home screen.
 This fork accepts files up to 2 GiB (or a pasted text snippet), with filename and media type
 preserved, gzip only when it helps, SHA-256 verified before anything is
 offered. Desktop receivers can scan a shared application window directly.
-Transfers above 64 MiB resume from verified segments saved in the receiver's
+Transfers above 64 MiB resume from verified segments and partial checkpoints saved in the receiver's
 browser. For smaller files, received video plays in the page and a stream can be
 [exported as a looping animation](docs/user/sending.md#export-animation)
 (APNG, or a PNG sequence for video editors): any camera pointed at the file

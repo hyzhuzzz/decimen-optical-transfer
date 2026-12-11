@@ -11,7 +11,7 @@ const browser = await chromium.launch({ executablePath, headless: true });
 const dir = await mkdtemp(join(tmpdir(), "decimen-offline-send-"));
 const largeFile = join(dir, "segmented.txt");
 try {
-  const context = await browser.newContext({ locale: "en-US" });
+  const context = await browser.newContext({ locale: "en-US", viewport: { width: 1280, height: 720 } });
   const page = await context.newPage();
   const errors = [];
   let requests = 0;
@@ -26,6 +26,13 @@ try {
   await input.setInputFiles(normalFile);
   await stage.waitFor({ state: "visible" });
   await page.waitForFunction(() => document.querySelector("#qr").width > 16);
+  await page.locator("#qr-fullscreen").click();
+  await page.waitForFunction(() => document.body.classList.contains("qr-full"));
+  const fit = await page.locator("#qr").evaluate((canvas) => ({
+    width: canvas.getBoundingClientRect().width, height: canvas.getBoundingClientRect().height,
+    available: Math.min(innerWidth, innerHeight),
+  }));
+  assert.ok(Math.min(fit.width, fit.height) >= fit.available * 0.95);
 
   const compact = await context.newPage();
   compact.on("pageerror", (error) => errors.push(error.message));
@@ -35,11 +42,18 @@ try {
   const logo = await compact.locator(".brand-logo").boundingBox();
   assert.ok(logo && logo.width <= 40, "The original logo stays inside the compact header");
   const file = await open(largeFile, "w");
-  await file.truncate(65 * 1024 ** 2);
+  await file.truncate(104 * 1024 ** 2);
   await file.close();
+  await compact.locator("#cfg-grid").selectOption("6", { force: true });
   await compact.locator("#cfg-file").setInputFiles(largeFile);
   await compact.waitForFunction(() => document.querySelector("#specs").textContent.includes("Sending segment"));
   await compact.waitForFunction(() => document.querySelector("#qr").width > 16);
+  await compact.locator("#qr-fullscreen").click();
+  await compact.waitForFunction(() => {
+    const { width, height } = document.querySelector("#qr").getBoundingClientRect();
+    return document.body.classList.contains("qr-full") && Math.abs(width / height - 1.5) < 0.01
+      && height >= innerHeight * 0.95;
+  });
   assert.deepEqual(errors, []);
   assert.equal(requests, 0);
   console.log("Offline sender generated QR frames for single-stream and segmented files.");
