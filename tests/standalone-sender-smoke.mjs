@@ -75,6 +75,7 @@ try {
   await receiver.close();
 
   const compact = await context.newPage();
+  await compact.setViewportSize({ width: 1920, height: 960 });
   compact.on("pageerror", (error) => errors.push(error.message));
   await compact.route(/^https?:/, (route) => { requests++; return route.abort(); });
   await compact.goto(`${sender}#compact`, { waitUntil: "networkidle" });
@@ -94,19 +95,36 @@ try {
   await compact.waitForFunction(() => {
     const { width, height } = document.querySelector("#qr").getBoundingClientRect();
     return document.body.classList.contains("qr-full") && Math.abs(width / height - 1.5) < 0.01
-      && height >= (innerHeight - document.querySelector("#group-controls").offsetHeight) * 0.95;
+      && height >= innerHeight - 1;
   });
   const toolbar = compact.locator("#group-controls");
   assert.ok(await toolbar.isVisible());
-  assert.equal(await toolbar.getByRole("button").count(), 13);
-  const group3 = toolbar.getByRole("button", { name: "Group 3", exact: true });
-  const group9 = toolbar.getByRole("button", { name: "Group 9", exact: true });
+  assert.equal(await toolbar.getByRole("switch").count(), 12);
+  const group3 = toolbar.getByRole("switch", { name: "Group 3", exact: true });
+  const group9 = toolbar.getByRole("switch", { name: "Group 9", exact: true });
+  const sidebar = await toolbar.boundingBox();
+  const grid = await compact.locator("#qr").boundingBox();
+  assert.ok(sidebar && grid && sidebar.x + sidebar.width <= grid.x && grid.height >= 959);
+  assert.ok((await group3.boundingBox()).height >= 44);
   await group3.click();
   await group9.click();
-  assert.equal(await toolbar.locator('button[aria-pressed="true"]').count(), 2);
+  assert.equal(await toolbar.getByRole("switch", { checked: true }).count(), 2);
   await group3.click();
-  assert.equal(await group9.getAttribute("aria-pressed"), "true");
-  assert.equal(await toolbar.locator('button[aria-pressed="true"]').count(), 1);
+  assert.equal(await group9.getAttribute("aria-checked"), "true");
+  assert.equal(await toolbar.getByRole("switch", { checked: true }).count(), 1);
+  console.log(`1920×960 fullscreen: ${Math.round(sidebar.width)} px controls and a ${Math.round(grid.width)}×${Math.round(grid.height)} QR grid.`);
+
+  await compact.setViewportSize({ width: 900, height: 520 });
+  await compact.waitForFunction(() => {
+    const canvas = document.querySelector("#qr").getBoundingClientRect();
+    const stage = document.querySelector("#stage").getBoundingClientRect();
+    return canvas.left >= stage.left - 1 && canvas.right <= stage.right + 1
+      && canvas.top >= stage.top - 1 && canvas.bottom <= stage.bottom + 1;
+  });
+  const lastGroup = toolbar.getByRole("switch", { name: "Group 12", exact: true });
+  await lastGroup.click();
+  assert.equal(await lastGroup.getAttribute("aria-checked"), "true");
+  assert.ok(await toolbar.evaluate((panel) => panel.scrollTop > 0));
   await new Promise((resolve) => setTimeout(resolve, 1800));
   assert.match(await compact.locator("#specs").textContent(), /Sending segment 7\/13/);
   await compact.keyboard.press("ArrowRight");

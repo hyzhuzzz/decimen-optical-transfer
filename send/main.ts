@@ -378,22 +378,14 @@ async function startStream(revealStage = false, segmentIndex = 0, round = 0) {
     const dpr = window.devicePixelRatio || 1;
     const cell = modules + 2 * MARGIN;
     const inFullStage = document.body.classList.contains("qr-full");
-    const fullHeight = Math.max(1, innerHeight - groupControls.offsetHeight);
-    const rotated = inFullStage && Math.min(innerWidth / baseGrid.rows, fullHeight / baseGrid.cols)
-      > Math.min(innerWidth / baseGrid.cols, fullHeight / baseGrid.rows);
-    gridCols = rotated ? baseGrid.rows : baseGrid.cols;
-    gridRows = rotated ? baseGrid.cols : baseGrid.rows;
-    const totalW = cell * gridCols;
-    const totalH = cell * gridRows;
     let budgetW: number;
     let budgetH: number;
     if (inFullStage) {
-      // Tap-to-fullscreen: the whole viewport. The display-size slider and
-      // page chrome are deliberately ignored — the point of the mode is "as
-      // big as this device goes" — and a non-square grid gets both edges,
-      // so a 1×2 stack can run the full height of a portrait phone screen.
-      budgetW = window.innerWidth;
-      budgetH = fullHeight;
+      // Let the remaining stage decide the grid orientation and size after
+      // laying out the group switches on the left.
+      const bounds = stage.getBoundingClientRect();
+      budgetW = Math.max(1, bounds.width);
+      budgetH = Math.max(1, bounds.height);
     } else {
       const containerWidth =
         stage.parentElement?.getBoundingClientRect().width ?? window.innerWidth;
@@ -411,6 +403,12 @@ async function startStream(revealStage = false, segmentIndex = 0, round = 0) {
         horizontalChrome,
       );
     }
+    const rotated = inFullStage && Math.min(budgetW / baseGrid.rows, budgetH / baseGrid.cols)
+      > Math.min(budgetW / baseGrid.cols, budgetH / baseGrid.rows);
+    gridCols = rotated ? baseGrid.rows : baseGrid.cols;
+    gridRows = rotated ? baseGrid.cols : baseGrid.rows;
+    const totalW = cell * gridCols;
+    const totalH = cell * gridRows;
     scale = Math.max(1, Math.floor(Math.min((budgetW * dpr) / totalW, (budgetH * dpr) / totalH)));
     staging.width = totalW;
     staging.height = totalH;
@@ -425,7 +423,7 @@ async function startStream(revealStage = false, segmentIndex = 0, round = 0) {
     // Stretched by one factor on both axes so the modules stay square.
     const cssNativeW = (totalW * scale) / dpr;
     const cssNativeH = (totalH * scale) / dpr;
-    const stretch = Math.max(1, Math.min(budgetW / cssNativeW, budgetH / cssNativeH));
+    const stretch = Math.min(budgetW / cssNativeW, budgetH / cssNativeH);
     canvas.style.width = `${cssNativeW * stretch}px`;
     canvas.style.height = `${cssNativeH * stretch}px`;
     canvas.style.imageRendering = "auto";
@@ -583,15 +581,20 @@ async function startStream(revealStage = false, segmentIndex = 0, round = 0) {
       nextAt = performance.now();
       queue.length = 0;
       all.setAttribute("aria-pressed", String(!chosen.length));
-      buttons.forEach((button, index) => button.setAttribute("aria-pressed", String(selected.has(index))));
+      buttons.forEach((button, index) => button.setAttribute("aria-checked", String(selected.has(index))));
       pump();
     };
     const button = (label: string, group: number) => {
       const pick = document.createElement("button");
       pick.type = "button";
       pick.textContent = label;
-      pick.setAttribute("aria-pressed", String(group === -1));
-      if (group >= 0) pick.setAttribute("aria-label", copy.groupName(label));
+      if (group === -1) {
+        pick.setAttribute("aria-pressed", "true");
+      } else {
+        pick.setAttribute("role", "switch");
+        pick.setAttribute("aria-checked", "false");
+        pick.setAttribute("aria-label", copy.groupName(label));
+      }
       pick.onclick = () => choose(group);
       return pick;
     };
