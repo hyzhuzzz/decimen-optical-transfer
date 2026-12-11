@@ -26,6 +26,25 @@ export function segmentLength(size: number, index: number): number {
   return Math.min(SEGMENT_BYTES, size - index * SEGMENT_BYTES);
 }
 
+export function segmentGroupRanges(blocks: number): { start: number; end: number }[] {
+  const groups = Math.min(12, blocks);
+  return Array.from({ length: groups }, (_, i) => ({
+    start: Math.floor(i * blocks / groups),
+    end: Math.floor((i + 1) * blocks / groups),
+  }));
+}
+
+export function segmentGroupProgress(blocks: number, indices: Iterable<number>): number[] {
+  const ranges = segmentGroupRanges(blocks);
+  const counts = new Uint16Array(ranges.length);
+  for (const index of indices) {
+    if (index >= blocks) continue;
+    const group = Math.ceil((index + 1) * ranges.length / blocks) - 1;
+    counts[group] = counts[group]! + 1;
+  }
+  return ranges.map(({ start, end }, i) => counts[i]! / (end - start));
+}
+
 export async function hashBlob(blob: Blob, signal?: AbortSignal): Promise<string> {
   const hash = sha256.create();
   for (let offset = 0; offset < blob.size; offset += SEGMENT_BYTES) {

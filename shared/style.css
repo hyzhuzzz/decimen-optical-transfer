@@ -167,7 +167,7 @@ body.qr-full {
 }
 
 body.qr-full :is(.site-header, .site-footer),
-body.qr-full .send-shell > :not(#stage) {
+body.qr-full .send-shell > :not(#stage, #group-controls) {
   display: none;
 }
 
@@ -175,11 +175,14 @@ body.qr-full .send-shell {
   width: 100%;
   margin: 0;
   padding: 0;
+  height: 100dvh;
+  gap: 0;
 }
 
 body.qr-full #stage {
   width: 100%;
-  min-height: 100dvh;
+  flex: 1;
+  min-height: 0;
   display: flex;
   align-items: center;
   justify-content: center;
@@ -309,6 +312,39 @@ details.settings .row,
   flex-wrap: wrap;
   gap: 10px 18px;
   padding-top: 10px;
+}
+.group-controls,
+.group-controls > div,
+.group-progress {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 4px;
+}
+.group-controls {
+  padding: 3px 8px;
+  gap: 4px 10px;
+  flex: 0 0 auto;
+  color: var(--text-dim);
+  font-size: 13px;
+}
+.group-controls button,
+.group-progress span {
+  border: 1px solid var(--line);
+  border-radius: 5px;
+  background: var(--bg);
+  color: var(--text);
+  font: inherit;
+  padding: 3px 7px;
+}
+.group-controls button[aria-pressed="true"],
+.group-progress span[data-complete] {
+  border-color: var(--accent);
+  color: var(--accent);
+}
+.group-progress {
+  margin-top: 6px;
+  font-size: 12px;
 }
 #segment-controls {
   align-items: center;
@@ -1170,6 +1206,9 @@ body.compact-mode.qr-full .send-shell {
 body.compact-mode .send-shell,
 body.compact-mode .receiver-primary {
   gap: 8px;
+}
+body.compact-mode.qr-full .send-shell {
+  gap: 0;
 }
 
 body.compact-mode .tool-intro,

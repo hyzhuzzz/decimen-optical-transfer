@@ -38,6 +38,24 @@ export function lockedSegmentSequence(blocks: number, codes: number, position: n
   return first + blocks + repair % blocks;
 }
 
+export function groupPlayback(blocks: number, codes: number, ranges: readonly { start: number; end: number }[]) {
+  const cycle = cycleLength(blocks);
+  const largest = Math.max(...ranges.map(({ start, end }) => end - start));
+  const length = Math.ceil(largest * ranges.length / codes) * codes;
+  return {
+    length,
+    sequence(position: number): number {
+      const sweep = Math.floor(position / length) % Math.floor(0x100000000 / cycle);
+      // Interleave chosen groups and shift the start on each sweep. All six
+      // cells can send different blocks even when just one group is selected.
+      const slot = (position % length + sweep) % length;
+      const { start, end } = ranges[slot % ranges.length]!;
+      const index = start + Math.floor(slot / ranges.length) % (end - start);
+      return sweep * cycle + index;
+    },
+  };
+}
+
 export function segmentFrameRange(
   fileSize: number,
   blocks: number,

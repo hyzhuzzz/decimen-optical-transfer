@@ -1,7 +1,7 @@
 import { bytesToHex } from "@noble/hashes/utils.js";
 import { LTDecoder } from "../shared/fountain";
 import { fnv1a, streamIdentity, unpackFile, verifyFile, type FrameHeader } from "../shared/protocol";
-import { assembleSegments, segmentCount, segmentLength, type Segment } from "../shared/segments";
+import { assembleSegments, segmentCount, segmentGroupProgress, segmentLength, type Segment } from "../shared/segments";
 import { SegmentStore, type SavedSegment } from "./segment-store";
 
 interface Transfer {
@@ -15,6 +15,7 @@ interface Transfer {
   usefulFrames: number;
   usefulBytes: number;
   activeIndex: number;
+  activeBlocks: number;
   ready: boolean;
   finishing: boolean;
 }
@@ -29,6 +30,7 @@ interface Checkpoint {
   key: string;
   blocks: number;
   totalBlocks: number;
+  groups: number[];
   write?: Promise<void>;
 }
 
@@ -42,6 +44,7 @@ export interface SegmentProgress {
   activeIndex: number;
   activeFraction: number;
   activeSaved: boolean;
+  groups: number[];
   missing: number[];
 }
 
@@ -64,7 +67,7 @@ export class SegmentedReceiver {
       const transfer: Transfer = {
         digest, size: segment.fileSize, count: segmentCount(segment.fileSize),
         saved: new Set(), saving: new Set(), decoders: new Map(),
-        checkpoints: new Map(), usefulFrames: 0, usefulBytes: 0, activeIndex: segment.index,
+        checkpoints: new Map(), usefulFrames: 0, usefulBytes: 0, activeIndex: segment.index, activeBlocks: header.k,
         ready: false, finishing: false,
       };
       this.transfer = transfer;
@@ -74,6 +77,7 @@ export class SegmentedReceiver {
     const transfer = this.transfer;
     const { index } = segment;
     transfer.activeIndex = index;
+    transfer.activeBlocks = header.k;
     if (!transfer.ready || transfer.finishing || transfer.saved.has(index) || transfer.saving.has(index)) return;
 
     const key = streamIdentity(header);
@@ -122,10 +126,15 @@ export class SegmentedReceiver {
       if (index === transfer.activeIndex) activeFraction = fraction;
       recoveredBytes += segmentLength(transfer.size, index) * fraction;
     }
+    const active = transfer.decoders.get(transfer.activeIndex);
+    const cached = transfer.checkpoints.get(transfer.activeIndex);
+    const groups = activeFraction === 1 ? segmentGroupProgress(transfer.activeBlocks, []).fill(1)
+      : active && !active.queued ? segmentGroupProgress(active.decoder.k, active.decoder.solvedBlockIndices())
+      : cached?.groups ?? segmentGroupProgress(transfer.activeBlocks, []);
     return {
       saved: transfer.saved.size, total: transfer.count, recoveredBytes, fileSize: transfer.size,
       usefulFrames: transfer.usefulFrames, usefulBytes: transfer.usefulBytes,
-      activeIndex: transfer.activeIndex, activeFraction, activeSaved: transfer.saved.has(transfer.activeIndex), missing,
+      activeIndex: transfer.activeIndex, activeFraction, activeSaved: transfer.saved.has(transfer.activeIndex), groups, missing,
     };
   }
 
@@ -153,7 +162,7 @@ export class SegmentedReceiver {
       parts.push(data as BlobPart);
     }
     const { key, decoder } = entry;
-    const cached: Checkpoint = { key, blocks: indices.length, totalBlocks: decoder.k };
+    const cached: Checkpoint = { key, blocks: indices.length, totalBlocks: decoder.k, groups: segmentGroupProgress(decoder.k, indices) };
     transfer.checkpoints.set(index, cached);
     cached.write = this.store.putPartial({
       digest: transfer.digest, index, key, indices: Uint16Array.from(indices),
@@ -199,6 +208,7 @@ export class SegmentedReceiver {
             partial.totalBlocks > partial.indices.length && partial.indices.length > 0) {
           transfer.checkpoints.set(partial.index, {
             key: partial.key, blocks: partial.indices.length, totalBlocks: partial.totalBlocks,
+            groups: segmentGroupProgress(partial.totalBlocks, partial.indices),
           });
         }
       }

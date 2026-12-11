@@ -42,13 +42,14 @@ import {
 } from "../shared/frame-capacity";
 import { hexToBytes } from "@noble/hashes/utils.js";
 import { LTEncoder } from "../shared/fountain";
-import { lockedSegmentSequence, lockedSegmentSweepLength, segmentFrameRange, segmentSequence } from "./segment-carousel";
+import { groupPlayback, lockedSegmentSequence, lockedSegmentSweepLength, segmentFrameRange, segmentSequence } from "./segment-carousel";
 import {
   MAX_TRANSFER_FILE_BYTES,
   MAX_TRANSFER_FILE_LABEL,
   SEGMENT_BYTES,
   hashBlob,
   segmentCount,
+  segmentGroupRanges,
   type Segment,
 } from "../shared/segments";
 import { transferCopy } from "../shared/transfer-copy";
@@ -84,6 +85,9 @@ const BENCHMARK = import.meta.env.VITE_BENCHMARK === "1";
 const canvas = document.getElementById("qr") as HTMLCanvasElement;
 const stage = document.getElementById("stage") as HTMLDivElement;
 const fillScreen = document.querySelector<HTMLButtonElement>("#qr-fullscreen")!;
+const groupControls = document.getElementById("group-controls")!;
+const groupControlsLabel = document.getElementById("group-controls-label")!;
+const groupPicks = document.getElementById("group-picks")!;
 const segmentControls = document.getElementById("segment-controls")!;
 const lockSegment = document.querySelector<HTMLInputElement>("#lock-segment")!;
 const segmentPicker = document.querySelector<HTMLSelectElement>("#segment-picker")!;
@@ -167,6 +171,7 @@ const setStatus = specsLine.setStatus;
 function showError(message: string): void {
   setStageFullscreen(false);
   stage.hidden = true;
+  groupControls.hidden = true;
   fillScreen.hidden = true;
   showStreamPanels(false);
   specsLine.showError(message);
@@ -174,6 +179,7 @@ function showError(message: string): void {
 
 function updateSegmentControls(count: number): void {
   segmentControls.hidden = count <= 1;
+  if (count <= 1) groupControls.hidden = true;
   if (segmentPicker.options.length !== count) {
     segmentPicker.replaceChildren(...Array.from({ length: count }, (_, i) => new Option(fmtInt(i + 1), String(i))));
   }
@@ -646,9 +652,12 @@ async function startStream(revealStage = false, segmentIndex = 0, round = 0) {
   const cells: (ImageData | null)[] = new Array<ImageData | null>(gridCodes).fill(null);
   const locked = !!segment && lockSegment.checked;
   const range = segment && !locked ? segmentFrameRange(fileSize, encoder.k, txFps, gridCodes, round) : undefined;
-  const sweepLength = locked ? lockedSegmentSweepLength(encoder.k, gridCodes) : 0;
+  const fullSweep = locked ? lockedSegmentSweepLength(encoder.k, gridCodes) : 0;
+  let sweepLength = fullSweep;
+  let focus: ReturnType<typeof groupPlayback> | undefined;
   let nextSeq = locked ? (lockedSweeps.get(segmentIndex) ?? 0) * sweepLength : range?.first ?? 0;
   let presented = nextSeq;
+  groupControls.hidden = !locked;
   stage.hidden = false;
   fillScreen.hidden = false;
 
@@ -656,8 +665,9 @@ async function startStream(revealStage = false, segmentIndex = 0, round = 0) {
     const dpr = window.devicePixelRatio || 1;
     const cell = modules + 2 * MARGIN;
     const inFullStage = document.body.classList.contains("qr-full");
-    const rotated = inFullStage && Math.min(innerWidth / baseGrid.rows, innerHeight / baseGrid.cols)
-      > Math.min(innerWidth / baseGrid.cols, innerHeight / baseGrid.rows);
+    const fullHeight = Math.max(1, innerHeight - groupControls.offsetHeight);
+    const rotated = inFullStage && Math.min(innerWidth / baseGrid.rows, fullHeight / baseGrid.cols)
+      > Math.min(innerWidth / baseGrid.cols, fullHeight / baseGrid.rows);
     gridCols = rotated ? baseGrid.rows : baseGrid.cols;
     gridRows = rotated ? baseGrid.cols : baseGrid.rows;
     const totalW = cell * gridCols;
@@ -670,7 +680,7 @@ async function startStream(revealStage = false, segmentIndex = 0, round = 0) {
       // big as this device goes" — and a non-square grid gets both edges,
       // so a 1×2 stack can run the full height of a portrait phone screen.
       budgetW = window.innerWidth;
-      budgetH = window.innerHeight;
+      budgetH = fullHeight;
     } else {
       const containerWidth =
         stage.parentElement?.getBoundingClientRect().width ?? window.innerWidth;
@@ -719,7 +729,8 @@ async function startStream(revealStage = false, segmentIndex = 0, round = 0) {
 
   const makeCode = (): FrameQr => {
     const position = nextSeq++;
-    const seq = locked ? lockedSegmentSequence(encoder.k, gridCodes, position)
+    const seq = focus ? focus.sequence(position)
+      : locked ? lockedSegmentSequence(encoder.k, gridCodes, position)
       : segment ? segmentSequence(encoder.k, position) : position;
     const bytes = packFrame({ ...header, seq }, encoder.encode(seq));
     // Pinned mask and version locking live in qr-frame.ts, shared with the
@@ -838,8 +849,6 @@ async function startStream(revealStage = false, segmentIndex = 0, round = 0) {
       showError(err instanceof Error ? err.message : String(err));
     }
   };
-  pump();
-
   // Staggered flips: every cell refreshes at txFps, but cell j flips at phase
   // j/N of the frame interval instead of all N flipping together. A camera
   // exposure that straddles a flip therefore catches at most ONE code mid-
@@ -854,6 +863,40 @@ async function startStream(revealStage = false, segmentIndex = 0, round = 0) {
   let cellCursor = 0;
   let nextAt = performance.now();
   let lastTickAt = performance.now();
+  if (locked) {
+    const ranges = segmentGroupRanges(encoder.k);
+    const selected = new Set<number>();
+    const choose = (group: number) => {
+      if (gen !== generation) return;
+      if (group === -1) selected.clear();
+      else if (selected.has(group)) selected.delete(group);
+      else selected.add(group);
+      const chosen = ranges.filter((_, index) => selected.has(index));
+      focus = chosen.length ? groupPlayback(encoder.k, gridCodes, chosen) : undefined;
+      sweepLength = focus?.length ?? fullSweep;
+      presented = nextSeq = (lockedSweeps.get(segmentIndex) ?? 0) * sweepLength;
+      cellCursor = 0;
+      nextAt = performance.now();
+      queue.length = 0;
+      all.setAttribute("aria-pressed", String(!chosen.length));
+      buttons.forEach((button, index) => button.setAttribute("aria-pressed", String(selected.has(index))));
+      pump();
+    };
+    const button = (label: string, group: number) => {
+      const pick = document.createElement("button");
+      pick.type = "button";
+      pick.textContent = label;
+      pick.setAttribute("aria-pressed", String(group === -1));
+      if (group >= 0) pick.setAttribute("aria-label", copy.groupName(label));
+      pick.onclick = () => choose(group);
+      return pick;
+    };
+    const all = button(copy.allGroups, -1);
+    const buttons = ranges.map((_, index) => button(fmtInt(index + 1), index));
+    groupControlsLabel.textContent = `${copy.chooseSegment} ${fmtInt(segmentIndex + 1)} · ${copy.groupPicker}`;
+    groupPicks.replaceChildren(all, ...buttons);
+  }
+  pump();
   const tick = (now: number) => {
     // generatorFailed means no frame will ever be produced again, so stop the
     // rAF loop rather than spinning on an empty queue until a settings change.

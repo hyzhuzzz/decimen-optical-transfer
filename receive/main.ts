@@ -74,6 +74,9 @@ const segmentStore = typeof indexedDB !== "undefined" ? new SegmentStore() : und
 const copy = transferCopy();
 const missingSegments = document.getElementById("missing-segments")!;
 const missingSegmentsList = document.getElementById("missing-segments-list")!;
+const segmentGroups = document.getElementById("segment-groups")!;
+const segmentGroupsLabel = document.getElementById("segment-groups-label")!;
+const segmentGroupsList = document.getElementById("segment-groups-list")!;
 document.getElementById("missing-segments-label")!.textContent = copy.missingSegments;
 const previewToggle = document.querySelector<HTMLButtonElement>("#toggle-preview")!;
 const compactButton = document.querySelector<HTMLButtonElement>("#open-compact")!;
@@ -420,6 +423,7 @@ clearSegmentsBtn.onclick = async () => {
     clearSegmentsBtn.hidden = true;
     segmentedReceiver = undefined;
     missingSegments.hidden = true;
+    segmentGroups.hidden = true;
     if (!done) {
       progressEl.style.display = "none";
       progressStatus.style.display = "none";
@@ -1070,6 +1074,7 @@ function onDecoded(bytes: Uint8Array, box?: SymbolBox, info?: SymbolInfo) {
         stopCapture();
         segmentedReceiver = undefined;
         missingSegments.hidden = true;
+        segmentGroups.hidden = true;
         showCaptureOptions();
         showError(`${copy.segmentError} · ${localizeError(error)}`);
       },
@@ -1079,6 +1084,7 @@ function onDecoded(bytes: Uint8Array, box?: SymbolBox, info?: SymbolInfo) {
   }
   segmentedReceiver = undefined;
   missingSegments.hidden = true;
+  segmentGroups.hidden = true;
   // streamIdentity() covers every header field that has to hold constant, not
   // just the session id — see the note on it in protocol.ts.
   const identity = streamIdentity(header);
@@ -1335,7 +1341,7 @@ function finishCapture() {
   void refreshClearSegments();
 }
 
-function showSegmentProgress({ saved, total, recoveredBytes, fileSize, activeIndex, activeFraction, activeSaved, missing }: SegmentProgress) {
+function showSegmentProgress({ saved, total, recoveredBytes, fileSize, activeIndex, activeFraction, activeSaved, groups, missing }: SegmentProgress) {
   if (done) return;
   const percent = Math.min(99.9, recoveredBytes * 100 / fileSize);
   progressEl.style.display = "block";
@@ -1347,6 +1353,17 @@ function showSegmentProgress({ saved, total, recoveredBytes, fileSize, activeInd
   etaLabel.textContent = saved === total ? copy.verifying
     : activeSaved ? copy.verifiedSegment(part)
     : copy.activeSegment(part, fmtNumber(Math.min(99.9, activeFraction * 100), 1, 1));
+  segmentGroups.hidden = false;
+  segmentGroupsLabel.textContent = copy.groupProgress(part);
+  if (segmentGroupsList.children.length !== groups.length) {
+    segmentGroupsList.replaceChildren(...groups.map(() => document.createElement("span")));
+  }
+  groups.forEach((fraction, i) => {
+    const item = segmentGroupsList.children[i]!;
+    const percent = fraction === 1 ? fmtInt(100) : fmtNumber(Math.min(99.9, fraction * 100), 1, 1);
+    item.textContent = `${fmtInt(i + 1)} · ${percent}%`;
+    item.toggleAttribute("data-complete", fraction === 1);
+  });
   missingSegments.hidden = missing.length === 0;
   const ranges: string[] = [];
   for (let i = 0; i < missing.length; i++) {

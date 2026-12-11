@@ -1,6 +1,8 @@
 import assert from "node:assert/strict";
 import test from "node:test";
-import { lockedSegmentSequence, lockedSegmentSweepLength, segmentFrameRange, segmentSequence } from "../send/segment-carousel";
+import { groupPlayback, lockedSegmentSequence, lockedSegmentSweepLength, segmentFrameRange, segmentSequence } from "../send/segment-carousel";
+import { LTDecoder, LTEncoder, cycleLength } from "../shared/fountain";
+import { segmentGroupProgress, segmentGroupRanges } from "../shared/segments";
 
 test("a personal-size transfer plays fewer initial frames and reserves a full retry", () => {
   const size = 314_572_800;
@@ -48,4 +50,40 @@ test("even one readable cell can see every source block as the locked grid rotat
       }
     }
   }
+});
+
+test("two selected groups split the six QR cells and complete a partial segment", () => {
+  const payload = Uint8Array.from({ length: 120 * 4 }, (_, i) => i % 251);
+  const encoder = new LTEncoder(payload, 4, 17);
+  const decoder = new LTDecoder(encoder.k, 4, 17, payload.length);
+  const ranges = segmentGroupRanges(encoder.k);
+  const selected = [ranges[2]!, ranges[8]!];
+  const schedule = groupPlayback(encoder.k, 6, selected);
+
+  for (let i = 0; i < encoder.k; i++) {
+    if (!selected.some(({ start, end }) => i >= start && i < end)) decoder.addFrame(i, encoder.encode(i));
+  }
+  assert.deepEqual(segmentGroupProgress(encoder.k, decoder.solvedBlockIndices()), [1, 1, 0, 1, 1, 1, 1, 1, 0, 1, 1, 1]);
+
+  const first = Array.from({ length: 6 }, (_, i) => schedule.sequence(i));
+  assert.deepEqual(first, [20, 80, 21, 81, 22, 82]);
+  // Simulate only the first of the six QR positions being readable.
+  for (let i = 0; i < 6 * schedule.length; i += 6) {
+    const seq = schedule.sequence(i);
+    const index = seq % cycleLength(encoder.k);
+    assert.ok(selected.some(({ start, end }) => index >= start && index < end));
+    decoder.addFrame(seq, encoder.encode(seq));
+  }
+  assert.deepEqual(decoder.assemble(), payload);
+});
+
+test("group boundaries cover an uneven segment without empty groups", () => {
+  const ranges = segmentGroupRanges(25);
+  assert.equal(ranges.length, 12);
+  for (const { start, end } of ranges) {
+    const progress = segmentGroupProgress(25, Array.from({ length: end - start }, (_, i) => start + i));
+    assert.equal(progress[ranges.findIndex((range) => range.start === start)], 1);
+    assert.equal(progress.reduce((total, fraction) => total + fraction, 0), 1);
+  }
+  assert.deepEqual(segmentGroupRanges(2), [{ start: 0, end: 1 }, { start: 1, end: 2 }]);
 });

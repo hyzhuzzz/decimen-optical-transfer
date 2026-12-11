@@ -321,9 +321,15 @@ export class LTDecoder {
     return out;
   }
 
-  *solvedBlocks(): IterableIterator<readonly [number, Uint8Array]> {
+  *solvedBlockIndices(): IterableIterator<number> {
     for (const [index, words] of this.solved.entries()) {
-      if (words) yield [index, new Uint8Array(words.buffer, 0, this.blockLen)];
+      if (words) yield index;
+    }
+  }
+
+  *solvedBlocks(): IterableIterator<readonly [number, Uint8Array]> {
+    for (const index of this.solvedBlockIndices()) {
+      yield [index, new Uint8Array(this.solved[index]!.buffer, 0, this.blockLen)];
     }
   }
 }

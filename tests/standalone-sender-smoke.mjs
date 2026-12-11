@@ -1,4 +1,5 @@
 import assert from "node:assert/strict";
+import { randomBytes } from "node:crypto";
 import { mkdtemp, open, rm, rmdir } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
@@ -43,6 +44,7 @@ try {
   assert.ok(logo && logo.width <= 40, "The original logo stays inside the compact header");
   const file = await open(largeFile, "w");
   await file.truncate(104 * 1024 ** 2);
+  await file.write(randomBytes(48 * 1024), 0, 48 * 1024, 6 * 8 * 1024 ** 2);
   await file.close();
   await compact.locator("#cfg-grid").selectOption("6", { force: true });
   await compact.locator("#cfg-file").setInputFiles(largeFile);
@@ -55,12 +57,24 @@ try {
   await compact.waitForFunction(() => {
     const { width, height } = document.querySelector("#qr").getBoundingClientRect();
     return document.body.classList.contains("qr-full") && Math.abs(width / height - 1.5) < 0.01
-      && height >= innerHeight * 0.95;
+      && height >= (innerHeight - document.querySelector("#group-controls").offsetHeight) * 0.95;
   });
+  const toolbar = compact.locator("#group-controls");
+  assert.ok(await toolbar.isVisible());
+  assert.equal(await toolbar.getByRole("button").count(), 13);
+  const group3 = toolbar.getByRole("button", { name: "Group 3", exact: true });
+  const group9 = toolbar.getByRole("button", { name: "Group 9", exact: true });
+  await group3.click();
+  await group9.click();
+  assert.equal(await toolbar.locator('button[aria-pressed="true"]').count(), 2);
+  await group3.click();
+  assert.equal(await group9.getAttribute("aria-pressed"), "true");
+  assert.equal(await toolbar.locator('button[aria-pressed="true"]').count(), 1);
   await new Promise((resolve) => setTimeout(resolve, 1800));
   assert.match(await compact.locator("#specs").textContent(), /Sending segment 7\/13/);
   await compact.keyboard.press("ArrowRight");
   await compact.waitForFunction(() => document.querySelector("#specs").textContent.includes("Sending segment 8/13"));
+  assert.equal(await toolbar.getByRole("button", { name: "All", exact: true }).getAttribute("aria-pressed"), "true");
   assert.deepEqual(errors, []);
   assert.equal(requests, 0);
   console.log("Offline sender generated QR frames for single-stream and segmented files.");
