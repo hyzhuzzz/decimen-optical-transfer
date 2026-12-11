@@ -163,6 +163,9 @@ test('partial progress survives a lossy carousel with more than two slices', { t
   };
   for (let index = 0; index < 3; index++) finishPart(index, 0);
   assert.equal(receiver.snapshot()?.saved, 0);
+  assert.equal(receiver.snapshot()?.activeIndex, 2);
+  assert.ok(receiver.snapshot()!.activeFraction >= 0.5);
+  assert.deepEqual(receiver.snapshot()?.missing, [0, 1, 2]);
   assert.ok(receiver.snapshot()!.recoveredBytes > fileSize / 3);
 
   for (let index = 0; index < 3; index++) {
@@ -172,6 +175,8 @@ test('partial progress survives a lossy carousel with more than two slices', { t
       await new Promise((resolve) => setTimeout(resolve, 10));
     }
     assert.equal(receiver.snapshot()?.saved, index + 1);
+    assert.equal(receiver.snapshot()?.activeSaved, true);
+    assert.deepEqual(receiver.snapshot()?.missing, [0, 1, 2].slice(index + 1));
   }
   assert.equal(await hashBlob(await output), Buffer.from(digest).toString('hex'));
 });

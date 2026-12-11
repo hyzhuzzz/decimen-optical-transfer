@@ -72,6 +72,9 @@ const clearSegmentsBtn = document.getElementById("clear-segments") as HTMLButton
 const canScanWindow = typeof navigator.mediaDevices?.getDisplayMedia === "function";
 const segmentStore = typeof indexedDB !== "undefined" ? new SegmentStore() : undefined;
 const copy = transferCopy();
+const missingSegments = document.getElementById("missing-segments")!;
+const missingSegmentsList = document.getElementById("missing-segments-list")!;
+document.getElementById("missing-segments-label")!.textContent = copy.missingSegments;
 const previewToggle = document.querySelector<HTMLButtonElement>("#toggle-preview")!;
 const compactButton = document.querySelector<HTMLButtonElement>("#open-compact")!;
 windowBtn.textContent = copy.scanWindow;
@@ -416,6 +419,7 @@ clearSegmentsBtn.onclick = async () => {
     await segmentStore?.clear();
     clearSegmentsBtn.hidden = true;
     segmentedReceiver = undefined;
+    missingSegments.hidden = true;
     if (!done) {
       progressEl.style.display = "none";
       progressStatus.style.display = "none";
@@ -1065,6 +1069,7 @@ function onDecoded(bytes: Uint8Array, box?: SymbolBox, info?: SymbolInfo) {
       error: (error) => {
         stopCapture();
         segmentedReceiver = undefined;
+        missingSegments.hidden = true;
         showCaptureOptions();
         showError(`${copy.segmentError} · ${localizeError(error)}`);
       },
@@ -1073,6 +1078,7 @@ function onDecoded(bytes: Uint8Array, box?: SymbolBox, info?: SymbolInfo) {
     return;
   }
   segmentedReceiver = undefined;
+  missingSegments.hidden = true;
   // streamIdentity() covers every header field that has to hold constant, not
   // just the session id — see the note on it in protocol.ts.
   const identity = streamIdentity(header);
@@ -1329,7 +1335,7 @@ function finishCapture() {
   void refreshClearSegments();
 }
 
-function showSegmentProgress({ saved, total, recoveredBytes, fileSize, usefulFrames }: SegmentProgress) {
+function showSegmentProgress({ saved, total, recoveredBytes, fileSize, activeIndex, activeFraction, activeSaved, missing }: SegmentProgress) {
   if (done) return;
   const percent = Math.min(99.9, recoveredBytes * 100 / fileSize);
   progressEl.style.display = "block";
@@ -1337,7 +1343,19 @@ function showSegmentProgress({ saved, total, recoveredBytes, fileSize, usefulFra
   bar.style.width = `${percent}%`;
   progressEl.setAttribute("aria-valuenow", String(percent));
   progressLabel.textContent = copy.receiving(fmtNumber(percent, 1, 1), fmtInt(saved), fmtInt(total));
-  etaLabel.textContent = saved === total ? copy.verifying : copy.recovered(fmtInt(usefulFrames));
+  const part = fmtInt(activeIndex + 1);
+  etaLabel.textContent = saved === total ? copy.verifying
+    : activeSaved ? copy.verifiedSegment(part)
+    : copy.activeSegment(part, fmtNumber(Math.min(99.9, activeFraction * 100), 1, 1));
+  missingSegments.hidden = missing.length === 0;
+  const ranges: string[] = [];
+  for (let i = 0; i < missing.length; i++) {
+    const start = missing[i]!;
+    let end = start;
+    while (missing[i + 1] === end + 1) { i++; end++; }
+    ranges.push(start === end ? fmtInt(start + 1) : `${fmtInt(start + 1)}–${fmtInt(end + 1)}`);
+  }
+  missingSegmentsList.textContent = ranges.join(", ");
 }
 
 function showSegmentedFile(file: Blob, name: string) {

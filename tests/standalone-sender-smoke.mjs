@@ -48,12 +48,19 @@ try {
   await compact.locator("#cfg-file").setInputFiles(largeFile);
   await compact.waitForFunction(() => document.querySelector("#specs").textContent.includes("Sending segment"));
   await compact.waitForFunction(() => document.querySelector("#qr").width > 16);
+  await compact.locator("#lock-segment").check();
+  await compact.locator("#segment-picker").selectOption({ value: "6" });
+  await compact.waitForFunction(() => document.querySelector("#specs").textContent.includes("Sending segment 7/13"));
   await compact.locator("#qr-fullscreen").click();
   await compact.waitForFunction(() => {
     const { width, height } = document.querySelector("#qr").getBoundingClientRect();
     return document.body.classList.contains("qr-full") && Math.abs(width / height - 1.5) < 0.01
       && height >= innerHeight * 0.95;
   });
+  await new Promise((resolve) => setTimeout(resolve, 1800));
+  assert.match(await compact.locator("#specs").textContent(), /Sending segment 7\/13/);
+  await compact.keyboard.press("ArrowRight");
+  await compact.waitForFunction(() => document.querySelector("#specs").textContent.includes("Sending segment 8/13"));
   assert.deepEqual(errors, []);
   assert.equal(requests, 0);
   console.log("Offline sender generated QR frames for single-stream and segmented files.");

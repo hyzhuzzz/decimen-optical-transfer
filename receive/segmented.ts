@@ -14,6 +14,7 @@ interface Transfer {
   checkpoints: Map<number, Checkpoint>;
   usefulFrames: number;
   usefulBytes: number;
+  activeIndex: number;
   ready: boolean;
   finishing: boolean;
 }
@@ -38,6 +39,10 @@ export interface SegmentProgress {
   fileSize: number;
   usefulFrames: number;
   usefulBytes: number;
+  activeIndex: number;
+  activeFraction: number;
+  activeSaved: boolean;
+  missing: number[];
 }
 
 interface ReceiveEvents {
@@ -59,7 +64,7 @@ export class SegmentedReceiver {
       const transfer: Transfer = {
         digest, size: segment.fileSize, count: segmentCount(segment.fileSize),
         saved: new Set(), saving: new Set(), decoders: new Map(),
-        checkpoints: new Map(), usefulFrames: 0, usefulBytes: 0,
+        checkpoints: new Map(), usefulFrames: 0, usefulBytes: 0, activeIndex: segment.index,
         ready: false, finishing: false,
       };
       this.transfer = transfer;
@@ -68,6 +73,7 @@ export class SegmentedReceiver {
     }
     const transfer = this.transfer;
     const { index } = segment;
+    transfer.activeIndex = index;
     if (!transfer.ready || transfer.finishing || transfer.saved.has(index) || transfer.saving.has(index)) return;
 
     const key = streamIdentity(header);
@@ -102,23 +108,24 @@ export class SegmentedReceiver {
     const transfer = this.transfer;
     if (!transfer?.ready) return;
     let recoveredBytes = 0;
+    let activeFraction = 0;
+    const missing: number[] = [];
     for (let index = 0; index < transfer.count; index++) {
-      const size = segmentLength(transfer.size, index);
-      if (transfer.saved.has(index) || transfer.saving.has(index)) {
-        recoveredBytes += size;
-        continue;
-      }
+      const saved = transfer.saved.has(index);
       const entry = transfer.decoders.get(index);
       const cached = transfer.checkpoints.get(index);
-      if (entry && !entry.queued) {
-        recoveredBytes += size * entry.decoder.solvedCount / entry.decoder.k;
-      } else if (cached) {
-        recoveredBytes += size * cached.blocks / cached.totalBlocks;
-      }
+      let fraction = 0;
+      if (saved || transfer.saving.has(index)) fraction = 1;
+      else if (entry && !entry.queued) fraction = entry.decoder.solvedCount / entry.decoder.k;
+      else if (cached) fraction = cached.blocks / cached.totalBlocks;
+      if (!saved) missing.push(index);
+      if (index === transfer.activeIndex) activeFraction = fraction;
+      recoveredBytes += segmentLength(transfer.size, index) * fraction;
     }
     return {
       saved: transfer.saved.size, total: transfer.count, recoveredBytes, fileSize: transfer.size,
       usefulFrames: transfer.usefulFrames, usefulBytes: transfer.usefulBytes,
+      activeIndex: transfer.activeIndex, activeFraction, activeSaved: transfer.saved.has(transfer.activeIndex), missing,
     };
   }
 

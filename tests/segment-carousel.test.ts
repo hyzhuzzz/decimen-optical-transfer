@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import test from "node:test";
-import { segmentFrameRange, segmentSequence } from "../send/segment-carousel";
+import { lockedSegmentSequence, lockedSegmentSweepLength, segmentFrameRange, segmentSequence } from "../send/segment-carousel";
 
 test("a personal-size transfer plays fewer initial frames and reserves a full retry", () => {
   const size = 314_572_800;
@@ -25,4 +25,27 @@ test("sampling every other frame can see both halves of the payload across sweep
   }
   assert.equal(acquired.size, blocks);
   assert.equal(segmentSequence(blocks, 32), 32);
+});
+
+test("the six locked QR cells begin at different positions in the same segment", () => {
+  const stream = Array.from({ length: 12 }, (_, position) => lockedSegmentSequence(12, 6, position));
+  assert.deepEqual(stream, [0, 2, 4, 6, 8, 10, 1, 3, 5, 7, 9, 11]);
+});
+
+test("even one readable cell can see every source block as the locked grid rotates", () => {
+  for (const codes of [1, 2, 4, 6]) {
+    for (const blocks of [1, 5, 6, 7, 12, 25, 37]) {
+      const length = lockedSegmentSweepLength(blocks, codes);
+      for (let cell = 0; cell < codes; cell++) {
+        const seen = new Set<number>();
+        for (let position = cell; position < length * codes; position += codes) {
+          const seq = lockedSegmentSequence(blocks, codes, position);
+          assert.ok(seq >= 0 && seq < 2 * blocks * codes);
+          const block = seq % (2 * blocks);
+          if (block < blocks) seen.add(block);
+        }
+        assert.equal(seen.size, blocks, `${codes} codes, ${blocks} blocks, cell ${cell}`);
+      }
+    }
+  }
 });

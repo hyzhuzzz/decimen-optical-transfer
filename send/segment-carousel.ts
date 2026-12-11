@@ -11,6 +11,33 @@ export function segmentSequence(blocks: number, position: number): number {
   return position - offset + (offset + sweep) % blocks;
 }
 
+export function lockedSegmentSweepLength(blocks: number, codes: number): number {
+  return Math.ceil(cycleLength(blocks) / codes) * codes;
+}
+
+export function lockedSegmentSequence(blocks: number, codes: number, position: number): number {
+  const cycle = cycleLength(blocks);
+  const length = lockedSegmentSweepLength(blocks, codes);
+  const sweep = Math.floor(position / length) % Math.floor(0x100000000 / cycle);
+  const offset = position % length;
+  // Spread adjacent screen cells across contiguous ranges of source blocks.
+  // A full sweep ends on a grid boundary, so each range visits every cell.
+  const lane = (offset % codes + sweep) % codes;
+  const row = Math.floor(offset / codes);
+  const perLane = Math.floor(blocks / codes);
+  const extra = blocks % codes;
+  const laneSize = perLane + Number(lane < extra);
+  const first = sweep * cycle;
+  if (row < laneSize) {
+    const laneStart = lane * perLane + Math.min(lane, extra);
+    return first + laneStart + (row + Math.floor(sweep / codes)) % laneSize;
+  }
+  // Spare cells in the last source row carry repair frames. Padding at the
+  // end of the sweep can reuse a repair frame when a segment is very short.
+  const repair = row === perLane && extra ? lane - extra : offset - blocks;
+  return first + blocks + repair % blocks;
+}
+
 export function segmentFrameRange(
   fileSize: number,
   blocks: number,

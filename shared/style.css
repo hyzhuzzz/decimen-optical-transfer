@@ -303,11 +303,16 @@ details.settings summary {
   text-transform: uppercase;
   letter-spacing: 0.08em;
 }
-details.settings .row {
+details.settings .row,
+#segment-controls {
   display: flex;
   flex-wrap: wrap;
   gap: 10px 18px;
   padding-top: 10px;
+}
+#segment-controls {
+  align-items: center;
+  padding-top: 0;
 }
 details.settings label {
   display: flex;
@@ -319,6 +324,7 @@ details.settings label {
   letter-spacing: 0.08em;
 }
 details.settings select,
+#segment-controls select,
 details.settings input[type="range"] {
   font: inherit;
   /* 16px is the floor that stops mobile Safari zooming the page when a control

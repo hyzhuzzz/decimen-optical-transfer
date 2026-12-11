@@ -61,6 +61,11 @@
 
       <div class="stage" id="stage" hidden><canvas id="qr" width="16" height="16"></canvas></div>
       <button type="button" class="secondary-button" id="qr-fullscreen" hidden>Fill screen</button>
+      <div class="row" id="segment-controls" hidden>
+        <label><input type="checkbox" id="lock-segment" /> <span id="lock-segment-label">Lock segment</span></label>
+        <label><span id="segment-picker-label">Segment</span> <select id="segment-picker" disabled></select></label>
+        <button type="button" class="secondary-button" id="next-segment" disabled>Next segment</button>
+      </div>
       <details class="settings">
         <summary data-i18n="send.settingsSummary">Transfer settings</summary>
         <div class="row">

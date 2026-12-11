@@ -42,7 +42,7 @@ import {
 } from "../shared/frame-capacity";
 import { hexToBytes } from "@noble/hashes/utils.js";
 import { LTEncoder } from "../shared/fountain";
-import { segmentFrameRange, segmentSequence } from "./segment-carousel";
+import { lockedSegmentSequence, lockedSegmentSweepLength, segmentFrameRange, segmentSequence } from "./segment-carousel";
 import {
   MAX_TRANSFER_FILE_BYTES,
   MAX_TRANSFER_FILE_LABEL,
@@ -84,7 +84,15 @@ const BENCHMARK = import.meta.env.VITE_BENCHMARK === "1";
 const canvas = document.getElementById("qr") as HTMLCanvasElement;
 const stage = document.getElementById("stage") as HTMLDivElement;
 const fillScreen = document.querySelector<HTMLButtonElement>("#qr-fullscreen")!;
-fillScreen.textContent = transferCopy().qrFullscreen;
+const segmentControls = document.getElementById("segment-controls")!;
+const lockSegment = document.querySelector<HTMLInputElement>("#lock-segment")!;
+const segmentPicker = document.querySelector<HTMLSelectElement>("#segment-picker")!;
+const nextSegment = document.querySelector<HTMLButtonElement>("#next-segment")!;
+const copy = transferCopy();
+fillScreen.textContent = copy.qrFullscreen;
+document.getElementById("lock-segment-label")!.textContent = copy.lockSegment;
+document.getElementById("segment-picker-label")!.textContent = copy.chooseSegment;
+nextSegment.textContent = copy.nextSegment;
 const specs = document.getElementById("specs")!;
 const cfgFile = document.getElementById("cfg-file") as HTMLInputElement;
 const filePickerLabel = document.getElementById("file-picker-label")!;
@@ -131,6 +139,9 @@ type Selection = { name: string; size: number } & (
   { packed: PackedOpticalFile } | { large: LargeFile }
 );
 let selectedFile: Selection | null = null;
+let currentSegment = 0;
+let carouselRound = 0;
+const lockedSweeps = new Map<number, number>();
 let selectionController: AbortController | undefined;
 let generation = 0; // bumped on every restart; stale loops see it and die
 let resizeDisplay: (() => void) | null = null;
@@ -160,6 +171,27 @@ function showError(message: string): void {
   showStreamPanels(false);
   specsLine.showError(message);
 }
+
+function updateSegmentControls(count: number): void {
+  segmentControls.hidden = count <= 1;
+  if (segmentPicker.options.length !== count) {
+    segmentPicker.replaceChildren(...Array.from({ length: count }, (_, i) => new Option(fmtInt(i + 1), String(i))));
+  }
+  segmentPicker.value = String(currentSegment);
+  segmentPicker.disabled = !lockSegment.checked;
+  nextSegment.disabled = !lockSegment.checked || currentSegment >= count - 1;
+}
+
+function selectSegment(index: number): void {
+  if (segmentControls.hidden || !lockSegment.checked || index < 0 || index >= segmentPicker.options.length) return;
+  void startStream(false, index, carouselRound);
+}
+
+lockSegment.onchange = () => {
+  if (!segmentControls.hidden) void startStream(false, currentSegment, carouselRound);
+};
+segmentPicker.onchange = () => selectSegment(Number(segmentPicker.value));
+nextSegment.onclick = () => selectSegment(currentSegment + 1);
 
 function currentMode(): "file" | "snippet" {
   return modeInputs.find((input) => input.checked)?.value === "snippet" ? "snippet" : "file";
@@ -293,6 +325,7 @@ function stopTransfer(): void {
   selectionController?.abort();
   if (activeExport) activeExport.cancelled = true;
   selectedFile = null;
+  updateSegmentControls(0);
   setStageFullscreen(false);
   stage.hidden = true;
   fillScreen.hidden = true;
@@ -340,6 +373,10 @@ document.addEventListener("fullscreenchange", () => {
 });
 window.addEventListener("keydown", (event) => {
   if (event.key === "Escape") setStageFullscreen(false);
+  if (!event.repeat && document.body.classList.contains("qr-full")) {
+    if (event.key === "ArrowRight") selectSegment(currentSegment + 1);
+    if (event.key === "ArrowLeft") selectSegment(currentSegment - 1);
+  }
 });
 
 /** Switching what we're sending kills any stream in flight and clears the stage. */
@@ -348,6 +385,7 @@ function applyMode(): void {
   selectionController?.abort();
   if (activeExport) activeExport.cancelled = true;
   selectedFile = null;
+  updateSegmentControls(0);
   setStageFullscreen(false);
   stage.hidden = true;
   fillScreen.hidden = true;
@@ -394,6 +432,9 @@ async function startSelection(
   // The payload a running export describes is being replaced — abandon it.
   if (activeExport) activeExport.cancelled = true;
   selectedFile = null;
+  updateSegmentControls(0);
+  lockedSweeps.clear();
+  setStageFullscreen(false);
   stage.hidden = true;
   fillScreen.hidden = true;
   showStreamPanels(false);
@@ -492,7 +533,7 @@ async function main() {
   window.addEventListener("resize", () => resizeDisplay?.());
   for (const el of [cfgFps, cfgBytes, cfgEcc, cfgGrid, cfgSize]) {
     el.addEventListener("change", () => {
-      if (selectedFile) void startStream();
+      if (selectedFile) void startStream(false, currentSegment, carouselRound);
     });
   }
   for (const el of [cfgExportFormat, cfgExportFps, cfgExportScale, cfgExportCycles]) {
@@ -522,6 +563,9 @@ async function startStream(revealStage = false, segmentIndex = 0, round = 0) {
   }
   const selection = selectedFile;
   const { name, size: fileSize } = selection;
+  currentSegment = segmentIndex;
+  carouselRound = round;
+  updateSegmentControls("large" in selection ? segmentCount(fileSize) : 0);
   let segment: Segment | undefined;
   let packed: PackedOpticalFile;
   if ("large" in selection) {
@@ -600,8 +644,11 @@ async function startStream(revealStage = false, segmentIndex = 0, round = 0) {
   // the same dimensions), so a mid-stream resize repaints from here instead of
   // leaving blank cells until the stagger rotation reaches them again.
   const cells: (ImageData | null)[] = new Array<ImageData | null>(gridCodes).fill(null);
-  const range = segment ? segmentFrameRange(fileSize, encoder.k, txFps, gridCodes, round) : undefined;
-  let nextSeq = range?.first ?? 0;
+  const locked = !!segment && lockSegment.checked;
+  const range = segment && !locked ? segmentFrameRange(fileSize, encoder.k, txFps, gridCodes, round) : undefined;
+  const sweepLength = locked ? lockedSegmentSweepLength(encoder.k, gridCodes) : 0;
+  let nextSeq = locked ? (lockedSweeps.get(segmentIndex) ?? 0) * sweepLength : range?.first ?? 0;
+  let presented = nextSeq;
   stage.hidden = false;
   fillScreen.hidden = false;
 
@@ -672,7 +719,8 @@ async function startStream(revealStage = false, segmentIndex = 0, round = 0) {
 
   const makeCode = (): FrameQr => {
     const position = nextSeq++;
-    const seq = segment ? segmentSequence(encoder.k, position) : position;
+    const seq = locked ? lockedSegmentSequence(encoder.k, gridCodes, position)
+      : segment ? segmentSequence(encoder.k, position) : position;
     const bytes = packFrame({ ...header, seq }, encoder.encode(seq));
     // Pinned mask and version locking live in qr-frame.ts, shared with the
     // animation exporter so the two paths cannot drift apart.
@@ -867,6 +915,9 @@ async function startStream(revealStage = false, segmentIndex = 0, round = 0) {
       const ctx = canvas.getContext("2d")!;
       ctx.imageSmoothingEnabled = false;
       ctx.drawImage(staging, cx, cy, cell, cell, cx * scale, cy * scale, cell * scale, cell * scale);
+      if (locked && presented++ % sweepLength === 0) {
+        lockedSweeps.set(segmentIndex, Math.ceil(presented / sweepLength));
+      }
       cellCursor = (cellCursor + 1) % gridCodes;
       nextAt += subInterval;
     }
